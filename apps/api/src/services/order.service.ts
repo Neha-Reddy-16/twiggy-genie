@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { getCartById } from "./cart.service.js";
 import { getDishById } from "./dish.service.js";
+import { getRestaurantById } from "./restaurant.service.js";
 
 export type OrderStatus =
   | "pending_confirmation"
@@ -30,6 +31,35 @@ const orders = new Map<string, Order>();
 
 const DELIVERY_FEE = 30;
 
+// Validates that the restaurant associated with an order is open.
+function isOrderRestaurantOpen(
+  items: Order["items"]
+): boolean {
+  const firstItem = items[0];
+
+  if (!firstItem) {
+    return false;
+  }
+
+  const firstDish = getDishById(firstItem.dish_id);
+
+  if (!firstDish) {
+    return false;
+  }
+
+  const restaurant = getRestaurantById(firstDish.restaurant_id);
+
+  if (!restaurant || !restaurant.is_open) {
+    return false;
+  }
+
+  // Ensure every dish belongs to the same restaurant.
+  return items.every((item) => {
+    const dish = getDishById(item.dish_id);
+    return dish?.restaurant_id === restaurant.id;
+  });
+}
+
 export function createOrderPreview(cartId: string): Order | undefined {
   const cart = getCartById(cartId);
 
@@ -38,14 +68,8 @@ export function createOrderPreview(cartId: string): Order | undefined {
     return undefined;
   }
 
-  // Validate that all dishes belong to the same restaurant.
-  const restaurantIds = new Set(
-    cart.items.map(
-      (item) => getDishById(item.dish_id)?.restaurant_id
-    )
-  );
-
-  if (restaurantIds.has(undefined) || restaurantIds.size !== 1) {
+  // Validate restaurant availability before creating an order.
+  if (!isOrderRestaurantOpen(cart.items)) {
     return undefined;
   }
 
@@ -72,6 +96,11 @@ export function confirmOrder(orderId: string): Order | undefined {
   const order = orders.get(orderId);
 
   if (!order || order.status !== "pending_confirmation") {
+    return undefined;
+  }
+
+  // Recheck restaurant availability at confirmation time.
+  if (!isOrderRestaurantOpen(order.items)) {
     return undefined;
   }
 
