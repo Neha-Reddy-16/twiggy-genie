@@ -1,5 +1,6 @@
 
 import express from "express";
+import restaurantRoutes from "./routes/restaurant.routes.js";
 
 const app = express();
 const PORT = 3000;
@@ -12,6 +13,8 @@ app.get("/health", (_req, res) => {
     message: "Twiggy Genie API is running",
   });
 });
+
+app.use("/restaurants", restaurantRoutes);
 
 app.listen(PORT, () => {
   console.log(`Twiggy Genie API running on port ${PORT}`);
