@@ -54,6 +54,22 @@ export function addItemToCart(
     return undefined;
   }
 
+  // Prevent adding dishes from different restaurants.
+  const firstItem = cart.items[0];
+
+  if (firstItem) {
+    const existingDish = getDishById(firstItem.dish_id);
+
+    if (!existingDish) {
+      return undefined;
+    }
+
+    if (existingDish.restaurant_id !== dish.restaurant_id) {
+      return undefined;
+    }
+  }
+
+  // Check whether the dish already exists in the cart.
   const existingItem = cart.items.find(
     (item) => item.dish_id === dishId
   );
@@ -72,6 +88,7 @@ export function addItemToCart(
     });
   }
 
+  // Recalculate cart subtotal.
   cart.subtotal = cart.items.reduce(
     (total, item) => total + item.line_total,
     0

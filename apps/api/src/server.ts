@@ -3,11 +3,13 @@ import express from "express";
 import restaurantRoutes from "./routes/restaurant.routes.js";
 import dishRoutes from "./routes/dish.routes.js";
 import cartRoutes from "./routes/cart.routes.js";
+import orderRoutes from "./routes/order.routes.js";
 
 const app = express();
 const PORT = 3000;
 
 app.use(express.json());
+app.use("/orders", orderRoutes);
 
 app.get("/health", (_req, res) => {
   res.status(200).json({
