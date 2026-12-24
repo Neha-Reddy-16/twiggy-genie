@@ -179,7 +179,81 @@ function createMcpServer() {
       }
     }
   );
+    // Get complete details of a restaurant using its ID.
+  server.tool(
+    "get_restaurant_details",
+    "Get complete details of a restaurant using its restaurant ID.",
+    {
+      restaurant_id: z.string().min(1),
+    },
+    async ({ restaurant_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/restaurants/${encodeURIComponent(restaurant_id)}`
+        );
 
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to retrieve restaurant details.",
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  // Get complete details of a dish using its ID.
+  server.tool(
+    "get_dish_details",
+    "Get complete details of a dish using its dish ID.",
+    {
+      dish_id: z.string().min(1),
+    },
+    async ({ dish_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/dishes/${encodeURIComponent(dish_id)}`
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to retrieve dish details.",
+            },
+          ],
+        };
+      }
+    }
+  );
   return server;
 }
 
