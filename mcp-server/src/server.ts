@@ -255,6 +255,54 @@ function createMcpServer() {
     }
   );
   server.tool(
+  "get_menu",
+  "Get a restaurant's details and complete menu using its restaurant ID.",
+  {
+    restaurant_id: z.string().min(1),
+  },
+  async ({ restaurant_id }) => {
+    try {
+      const [restaurant, menu] = await Promise.all([
+        apiRequest<unknown>(
+          `/restaurants/${encodeURIComponent(restaurant_id)}`
+        ),
+        apiRequest<unknown>(
+          `/dishes?restaurant_id=${encodeURIComponent(restaurant_id)}`
+        ),
+      ]);
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                restaurant,
+                menu,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text:
+              error instanceof Error
+                ? error.message
+                : "Failed to retrieve restaurant menu.",
+          },
+        ],
+      };
+    }
+  }
+);
+  server.tool(
     "create_cart",
     "Create a new empty shopping cart for the user.",
     {},
