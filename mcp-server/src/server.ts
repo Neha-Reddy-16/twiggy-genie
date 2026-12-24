@@ -254,6 +254,198 @@ function createMcpServer() {
       }
     }
   );
+  server.tool(
+    "create_cart",
+    "Create a new empty shopping cart for the user.",
+    {},
+    async () => {
+      try {
+        const result = await apiRequest<unknown>(
+          "/cart",
+          "POST"
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to create cart.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "add_to_cart",
+    "Add a dish to the user's cart with the specified quantity.",
+    {
+      cart_id: z.string().min(1),
+      dish_id: z.string().min(1),
+      quantity: z.number().int().positive(),
+    },
+    async ({ cart_id, dish_id, quantity }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/cart/${encodeURIComponent(cart_id)}/items`,
+          "POST",
+          {
+            dish_id,
+            quantity,
+          }
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to add dish to cart.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "get_cart",
+    "Retrieve the user's cart, including items and subtotal.",
+    {
+      cart_id: z.string().min(1),
+    },
+    async ({ cart_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/cart/${encodeURIComponent(cart_id)}`
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to retrieve cart.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "update_cart",
+    "Update the quantity of an existing dish in the user's cart.",
+    {
+      cart_id: z.string().min(1),
+      dish_id: z.string().min(1),
+      quantity: z.number().int().positive(),
+    },
+    async ({ cart_id, dish_id, quantity }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/cart/${encodeURIComponent(cart_id)}/items/${encodeURIComponent(dish_id)}`,
+          "PATCH",
+          { quantity }
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to update cart item.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "remove_from_cart",
+    "Remove a dish from the user's cart.",
+    {
+      cart_id: z.string().min(1),
+      dish_id: z.string().min(1),
+    },
+    async ({ cart_id, dish_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/cart/${encodeURIComponent(cart_id)}/items/${encodeURIComponent(dish_id)}`,
+          "DELETE"
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to remove cart item.",
+            },
+          ],
+        };
+      }
+    }
+  );
   return server;
 }
 
