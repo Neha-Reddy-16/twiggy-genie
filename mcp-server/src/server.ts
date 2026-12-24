@@ -594,6 +594,50 @@ function createMcpServer() {
       }
     }
   );
+  server.tool(
+  "calculate_eta",
+  "Calculate delivery ETA for a cart using the customer's latitude and longitude.",
+  {
+    cart_id: z.string().min(1),
+    customer_latitude: z.number().min(-90).max(90),
+    customer_longitude: z.number().min(-180).max(180),
+  },
+  async ({ cart_id, customer_latitude, customer_longitude }) => {
+    try {
+      const result = await apiRequest<unknown>(
+        "/eta",
+        "POST",
+        {
+          cart_id,
+          customer_latitude,
+          customer_longitude,
+        }
+      );
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(result, null, 2),
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text:
+              error instanceof Error
+                ? error.message
+                : "Failed to calculate delivery ETA.",
+          },
+        ],
+      };
+    }
+  }
+);
   return server;
 }
 
