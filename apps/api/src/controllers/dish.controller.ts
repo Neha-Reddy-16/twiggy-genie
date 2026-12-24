@@ -8,7 +8,7 @@ import {
 } from "../services/dish.service.js";
 
 const dishFilterSchema = z.object({
-  veg_type: z.enum(["veg", "nonveg"]).optional(),
+  veg_type: z.enum(["veg", "egg", "nonveg"]).optional(),
   max_price: z.coerce.number().nonnegative().optional(),
   max_spice: z.coerce.number().int().min(1).max(5).optional(),
   jain_friendly: z.enum(["true", "false"]).transform(

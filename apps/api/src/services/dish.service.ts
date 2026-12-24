@@ -6,7 +6,7 @@ export interface Dish {
   id: string;
   restaurant_id: string;
   name: string;
-  veg_type: "veg" | "nonveg";
+  veg_type: "veg" | "egg" | "nonveg";
   jain_friendly: boolean;
   spice_level: number;
   allergens: string[];
@@ -16,7 +16,7 @@ export interface Dish {
 }
 
 export interface DishFilters {
-  veg_type?: "veg" | "nonveg" | undefined;
+  veg_type?: "veg" | "egg" | "nonveg" | undefined;
   max_price?: number | undefined;
   max_spice?: number | undefined;
   jain_friendly?: boolean | undefined;
