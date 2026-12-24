@@ -446,6 +446,154 @@ function createMcpServer() {
       }
     }
   );
+    server.tool(
+    "create_order",
+    "Create an order preview from a cart. This does not place the order.",
+    {
+      cart_id: z.string().min(1),
+    },
+    async ({ cart_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          "/orders",
+          "POST",
+          { cart_id }
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to create order preview.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "confirm_order",
+    "Confirm and place an order after the user explicitly approves the order preview.",
+    {
+      order_id: z.string().min(1),
+    },
+    async ({ order_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/orders/${encodeURIComponent(order_id)}/confirm`,
+          "POST"
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to confirm order.",
+            },
+          ],
+        };
+      }
+    }
+  );
+    server.tool(
+    "get_order_status",
+    "Retrieve order details and its current status using the order ID.",
+    {
+      order_id: z.string().min(1),
+    },
+    async ({ order_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/orders/${encodeURIComponent(order_id)}`
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to retrieve order status.",
+            },
+          ],
+        };
+      }
+    }
+  );
+  server.tool(
+    "cancel_order",
+    "Cancel an order that is still pending confirmation.",
+    {
+      order_id: z.string().min(1),
+    },
+    async ({ order_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/orders/${encodeURIComponent(order_id)}/cancel`,
+          "POST"
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Failed to cancel order.",
+            },
+          ],
+        };
+      }
+    }
+  );
   return server;
 }
 
