@@ -116,6 +116,70 @@ function createMcpServer() {
     }
   );
 
+  server.tool(
+    "search_dishes",
+    "Search dishes using dietary preferences, price, spice level, Jain preference, or restaurant ID.",
+    {
+      veg_type: z.enum(["veg", "egg", "nonveg"]).optional(),
+      max_price: z.number().nonnegative().optional(),
+      max_spice: z.number().int().min(1).max(5).optional(),
+      jain_friendly: z.boolean().optional(),
+      restaurant_id: z.string().optional(),
+    },
+    async ({
+      veg_type,
+      max_price,
+      max_spice,
+      jain_friendly,
+      restaurant_id,
+    }) => {
+      const params = new URLSearchParams();
+
+      if (veg_type) params.set("veg_type", veg_type);
+      if (max_price !== undefined) {
+        params.set("max_price", String(max_price));
+      }
+      if (max_spice !== undefined) {
+        params.set("max_spice", String(max_spice));
+      }
+      if (jain_friendly !== undefined) {
+        params.set("jain_friendly", String(jain_friendly));
+      }
+      if (restaurant_id) {
+        params.set("restaurant_id", restaurant_id);
+      }
+
+      const query = params.toString();
+      const endpoint = query ? `/dishes?${query}` : "/dishes";
+
+      try {
+        const result = await apiRequest<unknown>(endpoint);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "Dish search failed.",
+            },
+          ],
+        };
+      }
+    }
+  );
+
   return server;
 }
 
