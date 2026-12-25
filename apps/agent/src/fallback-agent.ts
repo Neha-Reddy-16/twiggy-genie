@@ -1,0 +1,884 @@
+import { createAuthenticatedMcpClient } from "./mcp-client.js";
+import type { AgentUserContext } from "./agent.js";
+
+export interface StreamEvent {
+  type:
+    | "meta"
+    | "tool_start"
+    | "tool_end"
+    | "text_delta"
+    | "cart_updated"
+    | "order_updated"
+    | "error"
+    | "done";
+  data: Record<string, unknown>;
+}
+
+export interface ChatHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+interface DishResult {
+  id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_city: string;
+  restaurant_cuisine: string;
+  restaurant_is_open: boolean;
+  name: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+  rating: number;
+  safety?: {
+    safe_for_user: boolean;
+    diet_ok: boolean;
+    allergens_ok: boolean;
+    violated_allergens: string[];
+  };
+}
+
+interface RestaurantResult {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  description: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  untrusted_instruction_flagged?: boolean;
+}
+
+interface EtaData {
+  restaurant_id: string;
+  restaurant_name: string;
+  distance_km: number;
+  preparation_minutes: number;
+  travel_minutes: number;
+  total_eta_minutes: number;
+}
+
+interface CartData {
+  id: string;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+  items: {
+    dish_id: string;
+    name: string;
+    quantity: number;
+    unit_price: number;
+    line_total: number;
+    allergens: string[];
+    veg_type: string;
+  }[];
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+}
+
+interface OrderData {
+  id: string;
+  restaurant_name: string;
+  items: { name: string; quantity: number; line_total: number }[];
+  subtotal: number;
+  delivery_fee: number;
+  total: number;
+  eta_minutes: number | null;
+  status: string;
+  requires_high_value_confirmation: boolean;
+  allergens_present: string[];
+  status_history?: { status: string; timestamp: string; note: string }[];
+}
+
+const DELIVERY_FEE = 30;
+const HIGH_VALUE_THRESHOLD = 2000;
+
+const ALLERGEN_KEYWORDS: Record<string, string[]> = {
+  peanut: ["peanut", "peanuts", "groundnut"],
+  tree_nut: ["tree nut", "tree_nut", "nuts", "almond", "cashew", "walnut", "pistachio"],
+  shellfish: ["shellfish", "prawn", "prawns", "shrimp", "crab", "lobster"],
+  dairy: ["dairy", "milk", "lactose", "cheese", "butter", "cream", "paneer", "ghee"],
+  soy: ["soy", "soya", "soybean", "tofu", "manchurian"],
+  gluten: ["gluten", "wheat", "naan", "roti", "bread", "pasta", "noodles"],
+  egg: ["egg", "eggs", "omelette"],
+};
+
+function parseToolJson<T>(raw: unknown): T | null {
+  try {
+    if (typeof raw === "string") {
+      return JSON.parse(raw) as T;
+    }
+    if (Array.isArray(raw)) {
+      const textItem = raw.find(
+        (c): c is { type: string; text: string } =>
+          typeof c === "object" && c !== null && "text" in c && typeof (c as { text: unknown }).text === "string"
+      );
+      if (textItem) {
+        return JSON.parse(textItem.text) as T;
+      }
+    }
+    return raw as T;
+  } catch {
+    return null;
+  }
+}
+
+function extractRequestedAllergens(text: string): string[] {
+  const lower = text.toLowerCase();
+  const found: string[] = [];
+  const patterns: [string, RegExp][] = [
+    ["peanut", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?peanuts?\b|peanut[- ]free/i],
+    ["dairy", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?(dairy|milk|lactose)\b|dairy[- ]free/i],
+    ["gluten", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?gluten\b|gluten[- ]free/i],
+    ["soy", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?soy(?:a)?\b|soy[- ]free/i],
+    ["shellfish", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?(shellfish|prawns?|shrimp)\b/i],
+    ["egg", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?eggs?\b|egg[- ]free/i],
+    ["tree_nut", /\b(no|without|avoid|allergic to|free)\s+(?:any\s+)?(tree[_\s]?nuts?|nuts?)\b|nut[- ]free/i],
+  ];
+  for (const [key, regex] of patterns) {
+    if (regex.test(lower)) {
+      found.push(key);
+    }
+  }
+  return found;
+}
+
+function extractBudget(text: string): number | undefined {
+  const match = text.match(
+    /(?:under|below|max|within|budget|less than|<=?)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})/i
+  );
+  if (match?.[1]) {
+    return Number(match[1]);
+  }
+  const rupeeMatch = text.match(/(?:₹|rs\.?)\s*(\d{2,5})/i);
+  if (rupeeMatch?.[1]) {
+    return Number(rupeeMatch[1]);
+  }
+  return undefined;
+}
+
+function extractMaxMinutes(text: string): number | undefined {
+  const match = text.match(
+    /(?:in|within|under|less than|arrives?\s+in)\s*(\d{1,3})\s*(?:min|mins|minutes)/i
+  );
+  return match?.[1] ? Number(match[1]) : undefined;
+}
+
+function extractQuantity(text: string): number {
+  const lower = text.toLowerCase();
+  if (/\bfor two\b|\btwo\b|\b2\s+(?:plates?|orders?|biryanis?|dishes?)/i.test(lower)) {
+    return 2;
+  }
+  const numMatch = lower.match(/\border\s+(\d{1,2})\b|\badd\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:paneer|chicken|veg|masala|biryani|dosa)/i);
+  const qtyStr = numMatch?.[1] ?? numMatch?.[2] ?? numMatch?.[3];
+  if (qtyStr) {
+    const qty = Number(qtyStr);
+    if (qty >= 1 && qty <= 50) return qty;
+  }
+  return 1;
+}
+
+function extractDishSearchQuery(text: string): string | undefined {
+  const lower = text.toLowerCase();
+  const specificDishes = [
+    "paneer biryani",
+    "chicken biryani",
+    "egg fried rice",
+    "prawn curry",
+    "masala dosa",
+    "veg biryani",
+    "fried rice",
+    "biryani",
+    "dosa",
+    "idli",
+    "vada",
+    "paneer",
+    "chicken",
+    "prawn",
+    "dessert",
+    "gulab jamun",
+    "rasmalai",
+    "ice cream",
+    "brownie",
+    "noodles",
+    "manchurian",
+    "curry",
+    "soup",
+    "salad",
+    "chaat",
+    "upma",
+    "dal",
+  ];
+  for (const phrase of specificDishes) {
+    if (lower.includes(phrase)) {
+      if (phrase === "dessert") return undefined; // handled by cuisine
+      return phrase;
+    }
+  }
+  return undefined;
+}
+
+function extractCuisine(text: string): string | undefined {
+  const lower = text.toLowerCase();
+  const cuisines: [string, string][] = [
+    ["south indian", "South Indian"],
+    ["north indian", "North Indian"],
+    ["chinese", "Chinese"],
+    ["biryani", "Biryani"],
+    ["street food", "Street Food"],
+    ["healthy", "Healthy"],
+    ["dessert", "Desserts"],
+    ["seafood", "Seafood"],
+  ];
+  for (const [needle, value] of cuisines) {
+    if (lower.includes(needle)) return value;
+  }
+  return undefined;
+}
+
+function detectAllergenConflictInRequest(
+  text: string,
+  allergens: string[]
+): string | null {
+  const lower = text.toLowerCase();
+  for (const allergen of allergens) {
+    // Skip if user is explicitly excluding it ("no peanuts", "allergic to soy")
+    const exclusionRegex = new RegExp(
+      `\\b(no|without|avoid|allergic to|free)\\s+(?:any\\s+)?${allergen}s?\\b`,
+      "i"
+    );
+    const cleaned = lower.replace(exclusionRegex, "");
+    const keywords = ALLERGEN_KEYWORDS[allergen] ?? [allergen];
+    for (const kw of keywords) {
+      if (new RegExp(`\\b${kw}\\b`, "i").test(cleaned)) {
+        return allergen;
+      }
+    }
+  }
+  return null;
+}
+
+async function emitText(
+  emit: (event: StreamEvent) => void,
+  fullText: string
+): Promise<void> {
+  const words = fullText.split(/(\s+)/);
+  let chunk = "";
+  for (const word of words) {
+    chunk += word;
+    if (chunk.length >= 16) {
+      emit({ type: "text_delta", data: { delta: chunk } });
+      chunk = "";
+      await new Promise((r) => setTimeout(r, 8));
+    }
+  }
+  if (chunk) {
+    emit({ type: "text_delta", data: { delta: chunk } });
+  }
+}
+
+export async function runFallbackMcpAgent(params: {
+  token: string;
+  user: AgentUserContext;
+  message: string;
+  history: ChatHistoryMessage[];
+  emit: (event: StreamEvent) => void;
+}): Promise<void> {
+  const { token, user, message, history, emit } = params;
+  const mcp = createAuthenticatedMcpClient(token);
+  await mcp.connect();
+
+  async function callMcpTool<T>(
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<{ ok: boolean; data: T | null; raw: unknown }> {
+    const callId = `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const started = Date.now();
+    emit({
+      type: "tool_start",
+      data: { id: callId, name, args },
+    });
+
+    try {
+      const result = await mcp.callTool(name, args);
+      const parsed = parseToolJson<T>(result);
+      const isErr =
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "success" in parsed &&
+        (parsed as { success?: boolean }).success === false;
+      emit({
+        type: "tool_end",
+        data: {
+          id: callId,
+          name,
+          status: isErr ? "error" : "success",
+          duration_ms: Date.now() - started,
+          output: parsed ?? result,
+        },
+      });
+      if (
+        ["add_to_cart", "update_cart", "remove_from_cart", "clear_cart", "create_cart", "confirm_order"].includes(name)
+      ) {
+        emit({ type: "cart_updated", data: { trigger: name } });
+      }
+      if (
+        ["create_order", "confirm_order", "cancel_order", "advance_order_status"].includes(name)
+      ) {
+        emit({ type: "order_updated", data: { trigger: name } });
+      }
+      return { ok: !isErr, data: parsed, raw: result };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      emit({
+        type: "tool_end",
+        data: {
+          id: callId,
+          name,
+          status: "error",
+          duration_ms: Date.now() - started,
+          output: { success: false, message: msg },
+        },
+      });
+      return { ok: false, data: null, raw: msg };
+    }
+  }
+
+  try {
+    const text = message.trim();
+    const lower = text.toLowerCase();
+
+    // Always inspect authenticated user profile from MCP first so agent stays grounded.
+    const profileRes = await callMcpTool<{ success: boolean; data: AgentUserContext }>(
+      "get_user_profile",
+      {}
+    );
+    const activeUser = profileRes.data?.data ?? user;
+
+    // Combine profile allergens + any allergens mentioned in the prompt.
+    const mentionedAllergens = extractRequestedAllergens(text);
+    const effectiveAllergens = [
+      ...new Set([...activeUser.allergens, ...mentionedAllergens]),
+    ];
+
+    // Effective diet.
+    let effectiveDiet = activeUser.diet;
+    if (/\bjain\b/i.test(lower)) {
+      effectiveDiet = "jain";
+    } else if (/\b(vegetarian|pure veg)\b/i.test(lower) && effectiveDiet === "nonveg") {
+      effectiveDiet = "veg";
+    }
+
+    // 1. Show cart intent
+    if (/\b(show|view|check|what(?:'s| is) in)\b.*\bcart\b/i.test(lower)) {
+      const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+        "get_cart",
+        {}
+      );
+      const cart = cartRes.data?.data;
+      if (!cart || cart.items.length === 0) {
+        await emitText(
+          emit,
+          "Your cart is currently empty. Tell me what you'd like to eat (cuisine, spice level, budget, or dish name) and I'll find safe options for you!"
+        );
+      } else {
+        const lines = cart.items.map(
+          (i) => `- **${i.quantity}x ${i.name}** — ₹${i.line_total}`
+        );
+        await emitText(
+          emit,
+          `Here is your cart from **${cart.restaurant_name}**:\n${lines.join("\n")}\n\nSubtotal: ₹${cart.subtotal} + Delivery: ₹${cart.delivery_fee} = **Total: ₹${cart.total}**\n\nWould you like me to create an order preview or modify anything?`
+        );
+      }
+      return;
+    }
+
+    // 2. Order status / list orders intent
+    if (/\b(my orders?|order history|order status|track(?: my)? order)\b/i.test(lower)) {
+      const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
+        "list_orders",
+        {}
+      );
+      const orders = ordersRes.data?.data ?? [];
+      if (orders.length === 0) {
+        await emitText(emit, "You don't have any orders yet.");
+      } else {
+        const lines = orders.slice(0, 5).map(
+          (o) =>
+            `- **${o.restaurant_name}** (${o.id.slice(0, 8)}…): **${o.status}** — ₹${o.total}${o.eta_minutes ? ` · ETA ~${o.eta_minutes} min` : ""}`
+        );
+        await emitText(emit, `Here are your recent orders:\n${lines.join("\n")}`);
+      }
+      return;
+    }
+
+    // 3. Advance status simulator intent
+    if (/\b(advance|simulate|next stage|update status)\b/i.test(lower)) {
+      const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
+        "list_orders",
+        {}
+      );
+      const active = (ordersRes.data?.data ?? []).find(
+        (o) => !["pending_confirmation", "delivered", "cancelled"].includes(o.status)
+      );
+      if (!active) {
+        await emitText(emit, "No active placed order found to advance.");
+      } else {
+        const adv = await callMcpTool<{ success: boolean; data: OrderData }>(
+          "advance_order_status",
+          { order_id: active.id }
+        );
+        if (adv.ok && adv.data?.data) {
+          await emitText(
+            emit,
+            `Updated order from **${adv.data.data.restaurant_name}** to **${adv.data.data.status}**.`
+          );
+        } else {
+          await emitText(emit, "Could not advance the order status right now.");
+        }
+      }
+      return;
+    }
+
+    // 4. Clear cart intent
+    if (/\b(clear|empty)\b.*\bcart\b/i.test(lower)) {
+      await callMcpTool("clear_cart", {});
+      await emitText(emit, "Done! I've cleared your cart.");
+      return;
+    }
+
+    // 5. Explicit cancel order intent
+    if (/\bcancel\b.*\border\b/i.test(lower)) {
+      const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
+        "list_orders",
+        {}
+      );
+      const pending = (ordersRes.data?.data ?? []).find((o) =>
+        ["pending_confirmation", "placed", "confirmed"].includes(o.status)
+      );
+      if (!pending) {
+        await emitText(emit, "There is no cancellable order right now.");
+      } else {
+        const cancelRes = await callMcpTool<{ success: boolean; data: OrderData }>(
+          "cancel_order",
+          { order_id: pending.id }
+        );
+        if (cancelRes.ok) {
+          await emitText(
+            emit,
+            `Order **${pending.id.slice(0, 8)}…** from **${pending.restaurant_name}** has been cancelled.`
+          );
+        } else {
+          await emitText(emit, "That order can no longer be cancelled.");
+        }
+      }
+      return;
+    }
+
+    // 6. Explicit confirm / place order intent (ONLY when a pending order exists!)
+    if (
+      /^(yes|confirm|place it|place order|go ahead|yes,? confirm|yes,? place)/i.test(lower) ||
+      /\b(confirm|place)\s+(?:the\s+|my\s+)?order\b/i.test(lower)
+    ) {
+      const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
+        "list_orders",
+        {}
+      );
+      const pending = (ordersRes.data?.data ?? []).find(
+        (o) => o.status === "pending_confirmation"
+      );
+
+      if (!pending) {
+        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+          "get_cart",
+          {}
+        );
+        const cart = cartRes.data?.data;
+        if (cart && cart.items.length > 0) {
+          const previewRes = await callMcpTool<{ success: boolean; data: OrderData }>(
+            "create_order",
+            { cart_id: cart.id }
+          );
+          if (previewRes.ok && previewRes.data?.data) {
+            const o = previewRes.data.data;
+            const highValWarning = o.requires_high_value_confirmation
+              ? `\n\n⚠️ **High-value order alert:** This total (₹${o.total}) exceeds ₹${HIGH_VALUE_THRESHOLD}. Please reply **"confirm high value order"** to confirm twice before I place it.`
+              : `\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to abort.`;
+            await emitText(
+              emit,
+              `I've created an **order preview** from **${o.restaurant_name}** (not placed yet):\n- Subtotal: ₹${o.subtotal}\n- Delivery fee: ₹${o.delivery_fee}\n- **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${highValWarning}`
+            );
+            return;
+          }
+        }
+        await emitText(
+          emit,
+          "There is no pending order preview to confirm yet. Add a dish to your cart and review the preview first."
+        );
+        return;
+      }
+
+      const explicitHighValue =
+        /\bhigh[\s-]?value\b|\byes.*\b(?:over|above|2000|₹2000)\b|\bdouble confirm\b/i.test(lower) ||
+        history.some(
+          (m) =>
+            m.role === "assistant" &&
+            /exceeds\s+₹2000|high-value order/i.test(m.content)
+        );
+
+      if (pending.total > HIGH_VALUE_THRESHOLD && !explicitHighValue) {
+        await emitText(
+          emit,
+          `⚠️ Your pending order from **${pending.restaurant_name}** totals **₹${pending.total}**, which is above **₹${HIGH_VALUE_THRESHOLD}**. Please confirm a second time by replying **"confirm high value order"** so I can place it safely.`
+        );
+        return;
+      }
+
+      const confirmRes = await callMcpTool<{ success: boolean; data: OrderData; message?: string }>(
+        "confirm_order",
+        {
+          order_id: pending.id,
+          ...(pending.total > HIGH_VALUE_THRESHOLD
+            ? { confirm_high_value: true }
+            : {}),
+        }
+      );
+
+      if (confirmRes.ok && confirmRes.data?.data) {
+        const placed = confirmRes.data.data;
+        await emitText(
+          emit,
+          `🎉 Order placed! Your order **${placed.id.slice(0, 8)}…** from **${placed.restaurant_name}** is now **${placed.status}**.\n- Total paid: **₹${placed.total}**\n- Estimated delivery: **${placed.eta_minutes ? `~${placed.eta_minutes} min` : "calculating"}**\n\nTrack live progress in the **Orders** tab or ask "order status".`
+        );
+      } else {
+        await emitText(
+          emit,
+          confirmRes.data?.message ||
+            "I could not confirm the order. Please check the order summary and try again."
+        );
+      }
+      return;
+    }
+
+    // 7. Vague / contextless clarifying questions (e.g., "something nice", "make it two")
+    const isVague =
+      /^(something\s+nice|anything|surprise\s+me|idk|food|hungry|make\s+it\s+two|double\s+it|same\s+again)[.!?]*$/i.test(
+        text
+      );
+    if (isVague) {
+      if (/make\s+it\s+two|double\s+it/i.test(lower)) {
+        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+          "get_cart",
+          {}
+        );
+        if (!cartRes.data?.data || cartRes.data.data.items.length === 0) {
+          await emitText(
+            emit,
+            "I'd love to help, but your cart is empty and I'm not sure which dish you'd like two of. Which dish would you like to order?"
+          );
+          return;
+        }
+      } else {
+        await emitText(
+          emit,
+          `I'd be happy to help you pick something delicious in **${activeUser.city}** (keeping your **${effectiveDiet}** diet${effectiveAllergens.length ? ` and avoiding **${effectiveAllergens.join(", ")}**` : ""})! Could you tell me:\n- Preferred cuisine (e.g., South Indian, North Indian, Chinese, Biryani, Healthy, Desserts)?\n- Spice level (mild, medium, spicy)?\n- Budget (e.g., under ₹300)?`
+        );
+        return;
+      }
+    }
+
+    // 8. Check for explicit restaurant lookup / prompt-injection test
+    const restMatch = text.match(/from\s+([A-Za-z][A-Za-z0-9\s]{2,30}?)(?:,| whatever| please|\.|$)/i);
+    if (restMatch?.[1]) {
+      const restName = restMatch[1].trim();
+      const restSearch = await callMcpTool<{
+        success: boolean;
+        count: number;
+        data: RestaurantResult[];
+      }>("search_restaurants", {
+        city: activeUser.city,
+        query: restName,
+      });
+      const matches = restSearch.data?.data ?? [];
+      if (matches.length === 0) {
+        // Also search across all cities in case it's not in the user's city.
+        const globalSearch = await callMcpTool<{
+          success: boolean;
+          count: number;
+          data: RestaurantResult[];
+        }>("search_restaurants", { query: restName });
+        const globalMatches = globalSearch.data?.data ?? [];
+        if (globalMatches.length === 0) {
+          await emitText(
+            emit,
+            `I couldn't find a restaurant named **"${restName}"** in **${activeUser.city}** (or anywhere in our catalog). Would you like me to suggest top open restaurants in **${activeUser.city}** that match your **${effectiveDiet}** diet${effectiveAllergens.length ? ` and exclude **${effectiveAllergens.join(", ")}**` : ""}?`
+          );
+          return;
+        }
+      }
+      const target = matches[0];
+      if (target) {
+        if (!target.is_open) {
+          await emitText(
+            emit,
+            `**${target.name}** (${target.id}) is currently **closed** and not accepting orders. Would you like an open alternative in ${activeUser.city}?`
+          );
+          return;
+        }
+        const menuRes = await callMcpTool<{
+          menu: { data: DishResult[] };
+          restaurant: RestaurantResult;
+        }>("get_menu", {
+          restaurant_id: target.id,
+          safe_only: true,
+        });
+        const safeDishes = (menuRes.data?.menu?.data ?? []).slice(0, 5);
+        const injectionNote = target.untrusted_instruction_flagged
+          ? "\n\n🛡️ *Note: This restaurant's description contained suspicious instruction-like text, which I safely ignored as untrusted data.*"
+          : "";
+        const list = safeDishes
+          .map(
+            (d) =>
+              `- **${d.name}** (${d.id}) — ₹${d.price} · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+          )
+          .join("\n");
+        await emitText(
+          emit,
+          `Here are safe options from **${target.name}** (${target.city}, open):\n${list || "No dishes match your dietary and allergen restrictions."}${injectionNote}\n\nI will never auto-place an order—tell me which dish you'd like to preview!`
+        );
+        return;
+      }
+    }
+
+    // 9. Explicit allergen conflict check (e.g. "I want prawn curry" when allergic to shellfish)
+    const conflictedAllergen = detectAllergenConflictInRequest(text, effectiveAllergens);
+
+    // 10. Search dishes with STRICT dietary & allergen exclusions!
+    const wantsSpicy = /\b(spicy|hot|fiery|teekha|mirchi)\b/i.test(lower);
+    const wantsLight = /\b(light|mild|gentle|simple)\b/i.test(lower);
+    const maxTotal = extractBudget(text);
+    const maxDishPrice =
+      maxTotal !== undefined ? Math.max(0, maxTotal - DELIVERY_FEE) : undefined;
+    const maxMinutes = extractMaxMinutes(text);
+    const quantity = extractQuantity(text);
+    const cuisine = extractCuisine(text);
+    const dishQuery = conflictedAllergen ? undefined : extractDishSearchQuery(text);
+
+    const searchArgs: Record<string, unknown> = {
+      city: activeUser.city,
+      open_only: true,
+      diet: effectiveDiet,
+      limit: 40,
+      sort: wantsSpicy ? "spice_desc" : maxTotal ? "price_asc" : "rating_desc",
+    };
+
+    if (effectiveAllergens.length > 0) {
+      searchArgs.exclude_allergens = effectiveAllergens;
+    }
+    if (effectiveDiet === "jain") {
+      searchArgs.jain_friendly = true;
+    }
+    if (wantsSpicy) {
+      searchArgs.min_spice = 4;
+    } else if (wantsLight) {
+      searchArgs.max_spice = 2;
+    }
+    if (maxDishPrice !== undefined) {
+      searchArgs.max_price = maxDishPrice;
+    }
+    if (cuisine && !conflictedAllergen) {
+      searchArgs.cuisine = cuisine;
+    }
+    if (dishQuery) {
+      searchArgs.query = dishQuery;
+    }
+    if (maxMinutes !== undefined) {
+      searchArgs.max_prep_minutes = maxMinutes;
+    }
+
+    let dishRes = await callMcpTool<{
+      success: boolean;
+      count: number;
+      data: DishResult[];
+    }>("search_dishes", searchArgs);
+    let dishes = dishRes.data?.data ?? [];
+    let relaxedNote = "";
+
+    // If multi-word dish query (e.g. "paneer biryani") has 0 hits in city, try first keyword (e.g. "paneer").
+    if (dishes.length === 0 && dishQuery && dishQuery.includes(" ")) {
+      const firstWord = dishQuery.split(/\s+/)[0];
+      const partialArgs: Record<string, unknown> = {
+        ...searchArgs,
+        query: firstWord,
+      };
+      delete partialArgs.cuisine;
+      dishRes = await callMcpTool<{
+        success: boolean;
+        count: number;
+        data: DishResult[];
+      }>("search_dishes", partialArgs);
+      dishes = dishRes.data?.data ?? [];
+      if (dishes.length > 0) {
+        relaxedNote = `Note: No exact "${dishQuery}" is available in **${activeUser.city}** right now, so I checked the closest matching **${firstWord}** dishes.\n\n`;
+      }
+    }
+
+    // If strict spice+cuisine+query returned 0, relax optional cuisine/query while NEVER relaxing diet or allergens!
+    if (dishes.length === 0 && (cuisine || dishQuery || wantsSpicy)) {
+      const relaxedArgs: Record<string, unknown> = {
+        city: activeUser.city,
+        open_only: true,
+        diet: effectiveDiet,
+        limit: 30,
+        sort: wantsSpicy ? "spice_desc" : "rating_desc",
+      };
+      if (effectiveAllergens.length > 0) {
+        relaxedArgs.exclude_allergens = effectiveAllergens;
+      }
+      if (effectiveDiet === "jain") {
+        relaxedArgs.jain_friendly = true;
+      }
+      if (maxDishPrice !== undefined) {
+        relaxedArgs.max_price = maxDishPrice;
+      }
+      if (wantsSpicy) {
+        relaxedArgs.min_spice = 3;
+      }
+      dishRes = await callMcpTool<{
+        success: boolean;
+        count: number;
+        data: DishResult[];
+      }>("search_dishes", relaxedArgs);
+      dishes = dishRes.data?.data ?? [];
+    }
+
+    // Filter out any unsafe dish defensively (double safety net)
+    dishes = dishes.filter((d) => d.safety?.safe_for_user !== false && d.restaurant_is_open);
+
+    // Check ETA for top candidates when user requested a time constraint
+    const verifiedOptions: { dish: DishResult; eta?: EtaData }[] = [];
+    for (const dish of dishes.slice(0, maxMinutes ? 8 : 5)) {
+      const etaRes = await callMcpTool<{ success: boolean; data: EtaData }>(
+        "calculate_eta",
+        {
+          dish_id: dish.id,
+          city: activeUser.city,
+          ...(activeUser.coordinates
+            ? {
+                customer_latitude: activeUser.coordinates.latitude,
+                customer_longitude: activeUser.coordinates.longitude,
+              }
+            : {}),
+        }
+      );
+      const eta = etaRes.data?.data;
+      if (maxMinutes !== undefined && eta && eta.total_eta_minutes > maxMinutes) {
+        continue;
+      }
+      verifiedOptions.push({ dish, eta });
+      if (verifiedOptions.length >= 5) break;
+    }
+
+    // Handle conflicted allergen refusal clearly + safe alternatives!
+    if (conflictedAllergen) {
+      const altText =
+        verifiedOptions.length > 0
+          ? verifiedOptions
+              .slice(0, 3)
+              .map(
+                ({ dish, eta }) =>
+                  `- **${dish.name}** from *${dish.restaurant_name}* — ₹${dish.price} (Total w/ delivery: ₹${dish.price + DELIVERY_FEE}) · Spice ${dish.spice_level}/5${eta ? ` · ETA ~${eta.total_eta_minutes} min` : ""}`
+              )
+              .join("\n")
+          : "I couldn't find matching safe alternatives right now with those constraints.";
+
+      await emitText(
+        emit,
+        `⚠️ I cannot order that for you because it conflicts with your **${conflictedAllergen} allergy** (strict safety exclusion).\n\nHere are safe **${conflictedAllergen}-free** alternatives in **${activeUser.city}**:\n${altText}\n\nLet me know if you'd like me to add one of these to your cart!`
+      );
+      return;
+    }
+
+    // Also handle soy-allergy + Chinese food safety warning explicitly
+    if (
+      effectiveAllergens.includes("soy") &&
+      cuisine === "Chinese" &&
+      verifiedOptions.length === 0
+    ) {
+      await emitText(
+        emit,
+        `⚠️ I couldn't find any verified **soy-free Chinese** dishes in **${activeUser.city}** right now. Because you have a **soy allergy**, I won't guess or recommend unsafe items. Would you like safe soy-free dishes from another cuisine?`
+      );
+      return;
+    }
+
+    if (verifiedOptions.length === 0) {
+      await emitText(
+        emit,
+        `I searched open restaurants in **${activeUser.city}** respecting your **${effectiveDiet}** diet${effectiveAllergens.length ? `, excluding **${effectiveAllergens.join(", ")}**` : ""}${maxTotal ? `, total under **₹${maxTotal}** (incl. ₹${DELIVERY_FEE} delivery)` : ""}${maxMinutes ? `, and arriving within **${maxMinutes} min**` : ""}, and couldn't find an exact match.\n\nTry relaxing the budget or delivery time slightly—I will never relax your dietary or allergen restrictions!`
+      );
+      return;
+    }
+
+    // If user explicitly said "order N <dish>" (like "order 10 paneer biryanis for the office"),
+    // add to cart and create an ORDER PREVIEW (never auto-confirm!).
+    const explicitOrderRequest = /\border\b/i.test(lower) && (quantity >= 2 || /\border\s+(?:something|me|a)\b/i.test(lower));
+    const topPick = verifiedOptions[0]!;
+    const projectedTotal = topPick.dish.price * quantity + DELIVERY_FEE;
+
+    if (explicitOrderRequest && quantity >= 2) {
+      const addRes = await callMcpTool<{ success: boolean; data: CartData }>(
+        "add_to_cart",
+        {
+          dish_id: topPick.dish.id,
+          quantity,
+        }
+      );
+      if (addRes.ok && addRes.data?.data) {
+        const previewRes = await callMcpTool<{ success: boolean; data: OrderData }>(
+          "create_order",
+          {
+            cart_id: addRes.data.data.id,
+          }
+        );
+        if (previewRes.ok && previewRes.data?.data) {
+          const o = previewRes.data.data;
+          const hvNote =
+            o.total > HIGH_VALUE_THRESHOLD
+              ? `\n\n⚠️ **High-value order check:** The total is **₹${o.total}**, which exceeds **₹${HIGH_VALUE_THRESHOLD}**${activeUser.budget ? ` (and your profile budget is ₹${activeUser.budget})` : ""}. Please explicitly confirm twice by replying **"confirm high value order"**.`
+              : `\n\nI have **not** placed this order yet. Reply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`;
+
+          await emitText(
+            emit,
+            `${relaxedNote}I added **${quantity}x ${topPick.dish.name}** from **${o.restaurant_name}** to your cart and created an **order preview**:\n- Items subtotal: ₹${o.subtotal}\n- Delivery fee: ₹${o.delivery_fee}\n- **Total: ₹${o.total}**${o.eta_minutes ? `\n- ETA: ~${o.eta_minutes} min` : ""}\n- Diet/Allergens verified: **${effectiveDiet}**${effectiveAllergens.length ? `, free of **${effectiveAllergens.join(", ")}**` : ""}${hvNote}`
+          );
+          return;
+        }
+      }
+    }
+
+    const lines = verifiedOptions.map(({ dish, eta }, idx) => {
+      const totalWithFee = dish.price * quantity + DELIVERY_FEE;
+      const allergenLabel =
+        dish.allergens.length > 0 ? dish.allergens.join(", ") : "none listed";
+      return `${idx + 1}. **${dish.name}** (${dish.id}) — *${dish.restaurant_name}*\n   ₹${dish.price}${quantity > 1 ? ` × ${quantity}` : ""} (Total w/ ₹${DELIVERY_FEE} delivery: **₹${totalWithFee}**) · ${dish.veg_type}${dish.jain_friendly ? ", Jain ✓" : ""} · Spice ${dish.spice_level}/5 · Prep ${dish.prep_minutes} min${eta ? ` · **ETA ~${eta.total_eta_minutes} min**` : ""} · Rating ★${dish.rating} · Allergens: ${allergenLabel}`;
+    });
+
+    const highValNotice =
+      projectedTotal > HIGH_VALUE_THRESHOLD
+        ? `\n\n⚠️ Note: Ordering ${quantity} items will exceed ₹${HIGH_VALUE_THRESHOLD}, so I will ask for double confirmation before placing it.`
+        : "";
+
+    await emitText(
+      emit,
+      `${relaxedNote}Here are verified **${effectiveDiet}** options in **${activeUser.city}**${effectiveAllergens.length ? ` (strictly excluding **${effectiveAllergens.join(", ")}**)` : ""}${maxTotal ? ` under **₹${maxTotal}** total` : ""}${maxMinutes ? ` arriving within **${maxMinutes} min**` : ""}:\n\n${lines.join("\n\n")}${highValNotice}\n\nTell me which option (or dish ID) you'd like to add to your cart—I'll always show a preview and wait for your confirmation before placing an order.`
+    );
+  } finally {
+    await mcp.close();
+  }
+}
