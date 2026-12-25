@@ -54,22 +54,7 @@ export function resolveLlmConfig(): ResolvedLlmConfig {
     };
   }
 
-  // 2. Groq (free tier, very fast OpenAI-compatible tool calling)
-  const groqKey = process.env.GROQ_API_KEY?.trim();
-  if (isRealKey(groqKey)) {
-    return {
-      provider: "groq",
-      mode: "openai_compat",
-      apiKey: groqKey,
-      baseUrl: (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/+$/, ""),
-      model:
-        process.env.GROQ_MODEL?.trim() ||
-        process.env.LLM_MODEL?.trim() ||
-        "openai/gpt-oss-120b",
-    };
-  }
-
-  // 3. Google Gemini (free tier via AI Studio OpenAI-compatible endpoint)
+  // 2. Google Gemini (preferred free tier via AI Studio OpenAI-compatible endpoint)
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (isRealKey(geminiKey)) {
     return {
@@ -84,6 +69,21 @@ export function resolveLlmConfig(): ResolvedLlmConfig {
         process.env.GEMINI_MODEL?.trim() ||
         process.env.LLM_MODEL?.trim() ||
         "gemini-2.5-flash",
+    };
+  }
+
+  // 3. Groq (fast free tier OpenAI-compatible tool calling)
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (isRealKey(groqKey)) {
+    return {
+      provider: "groq",
+      mode: "openai_compat",
+      apiKey: groqKey,
+      baseUrl: (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/+$/, ""),
+      model:
+        process.env.GROQ_MODEL?.trim() ||
+        process.env.LLM_MODEL?.trim() ||
+        "openai/gpt-oss-120b",
     };
   }
 
