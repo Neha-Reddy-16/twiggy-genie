@@ -16,6 +16,7 @@ interface ToolCallAccumulator {
   id: string;
   name: string;
   arguments: string;
+  extra_content?: Record<string, unknown>;
 }
 
 type ChatMsg =
@@ -27,6 +28,7 @@ type ChatMsg =
         id: string;
         type: "function";
         function: { name: string; arguments: string };
+        extra_content?: Record<string, unknown>;
       }[];
     }
   | { role: "tool"; tool_call_id: string; name: string; content: string };
@@ -158,7 +160,8 @@ async function fetchWithRateLimitRetry(
   const maxRetries = 2;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const response = await fetch(url, init);
-    if (response.status !== 429 || attempt === maxRetries) {
+    const retryable = response.status === 429 || response.status === 503;
+    if (!retryable || attempt === maxRetries) {
       return response;
     }
     const retryAfter = Number(response.headers.get("retry-after"));
@@ -166,7 +169,7 @@ async function fetchWithRateLimitRetry(
       Number.isFinite(retryAfter) && retryAfter > 0
         ? Math.min(retryAfter * 1000, 6000)
         : 2000 * (attempt + 1);
-    console.warn(`${provider} 429 rate limit; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries})`);
+    console.warn(`${provider} ${response.status} transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries})`);
     await new Promise((r) => setTimeout(r, delayMs));
   }
   throw new Error(`${provider} rate limit exceeded`);
@@ -310,6 +313,7 @@ export async function runOpenAiCompatMcpAgent(params: {
                   index?: number;
                   id?: string;
                   function?: { name?: string; arguments?: string };
+                  extra_content?: Record<string, unknown>;
                 }[];
               };
             }[];
@@ -339,6 +343,10 @@ export async function runOpenAiCompatMcpAgent(params: {
               if (tc.id) existing.id = tc.id;
               if (tc.function?.name) existing.name += tc.function.name;
               if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+              // Preserve Gemini thought_signature / provider-specific extra_content verbatim.
+              if (tc.extra_content && typeof tc.extra_content === "object") {
+                existing.extra_content = tc.extra_content;
+              }
               toolCallsByIndex.set(idx, existing);
             }
           }
@@ -364,6 +372,7 @@ export async function runOpenAiCompatMcpAgent(params: {
             name: tc.name,
             arguments: tc.arguments || "{}",
           },
+          ...(tc.extra_content ? { extra_content: tc.extra_content } : {}),
         })),
       });
 
