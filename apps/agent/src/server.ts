@@ -2,11 +2,9 @@ import "dotenv/config";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { run } from "@openai/agents";
 import { createTwiggyAgent, type AgentUserContext } from "./agent.js";
-import {
-  COMMERCE_API_URL,
-  MCP_SERVER_URL,
-  isRealOpenAIKey,
-} from "./mcp-client.js";
+import { COMMERCE_API_URL, MCP_SERVER_URL } from "./mcp-client.js";
+import { resolveLlmConfig } from "./llm-provider.js";
+import { runOpenAiCompatMcpAgent } from "./openai-compat-agent.js";
 import {
   runFallbackMcpAgent,
   type ChatHistoryMessage,
@@ -59,20 +57,13 @@ async function fetchUserProfile(token: string): Promise<AgentUserContext | null>
   return json.data ?? null;
 }
 
-function getAgentMode(): "openai" | "mcp_direct" {
-  const forced = process.env.AGENT_MODE?.trim().toLowerCase();
-  if (forced === "mcp_direct" || forced === "fallback") return "mcp_direct";
-  if (forced === "openai") return "openai";
-  return isRealOpenAIKey(process.env.OPENAI_API_KEY) ? "openai" : "mcp_direct";
-}
-
 function writeSse(res: Response, event: StreamEvent): void {
   res.write(`event: ${event.type}\n`);
   res.write(`data: ${JSON.stringify(event.data)}\n\n`);
 }
 
 app.get("/health", async (_req, res) => {
-  const mode = getAgentMode();
+  const llm = resolveLlmConfig();
   let apiOk = false;
   let mcpOk = false;
 
@@ -95,8 +86,10 @@ app.get("/health", async (_req, res) => {
     success: true,
     service: "twiggy-genie-agent",
     message: "Twiggy Genie Agent is running",
-    mode,
-    openai_configured: mode === "openai",
+    mode: llm.mode,
+    provider: llm.provider,
+    model: llm.model ?? null,
+    openai_configured: llm.provider === "openai",
     commerce_api_url: COMMERCE_API_URL,
     mcp_server_url: MCP_SERVER_URL,
     upstream: {
@@ -258,11 +251,13 @@ app.post("/chat", async (req: Request, res: Response) => {
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders?.();
 
-  const mode = getAgentMode();
+  const llm = resolveLlmConfig();
   writeSse(res, {
     type: "meta",
     data: {
-      mode,
+      mode: llm.mode,
+      provider: llm.provider,
+      model: llm.model ?? null,
       mcp_server_url: MCP_SERVER_URL,
       user_city: user.city,
       user_diet: user.diet,
@@ -277,7 +272,16 @@ app.post("/chat", async (req: Request, res: Response) => {
   };
 
   try {
-    if (mode === "openai") {
+    if (llm.mode === "openai_compat") {
+      await runOpenAiCompatMcpAgent({
+        config: llm,
+        token,
+        user,
+        message,
+        history,
+        emit,
+      });
+    } else if (llm.mode === "openai") {
       const { agent, mcpServer } = await createTwiggyAgent(token, user);
       try {
         const transcriptPrompt =
@@ -371,7 +375,7 @@ app.post("/chat", async (req: Request, res: Response) => {
       });
     }
 
-    emit({ type: "done", data: { mode } });
+    emit({ type: "done", data: { mode: llm.mode, provider: llm.provider } });
   } catch (error) {
     console.error("Agent /chat error:", error);
     emit({
@@ -381,7 +385,7 @@ app.post("/chat", async (req: Request, res: Response) => {
           error instanceof Error ? error.message : "Agent execution failed.",
       },
     });
-    emit({ type: "done", data: { mode, error: true } });
+    emit({ type: "done", data: { mode: llm.mode, provider: llm.provider, error: true } });
   } finally {
     if (!res.writableEnded) {
       res.end();
@@ -390,7 +394,8 @@ app.post("/chat", async (req: Request, res: Response) => {
 });
 
 app.listen(PORT, () => {
+  const llm = resolveLlmConfig();
   console.log(`Twiggy Genie Agent running on port ${PORT}`);
-  console.log(`Mode: ${getAgentMode()} (OPENAI_API_KEY real=${isRealOpenAIKey(process.env.OPENAI_API_KEY)})`);
+  console.log(`Provider: ${llm.provider} (mode=${llm.mode}, model=${llm.model ?? "none"})`);
   console.log(`Upstream API: ${COMMERCE_API_URL} | MCP: ${MCP_SERVER_URL}`);
 });
