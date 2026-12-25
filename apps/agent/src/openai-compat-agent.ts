@@ -234,7 +234,7 @@ export async function runOpenAiCompatMcpAgent(params: {
             tools,
             tool_choice: "auto",
             temperature: 0.2,
-            max_tokens: 700,
+            max_tokens: 2048,
             stream: true,
           }),
         },
@@ -365,15 +365,23 @@ export async function runOpenAiCompatMcpAgent(params: {
       messages.push({
         role: "assistant",
         content: assistantText || null,
-        tool_calls: completedCalls.map((tc) => ({
-          id: tc.id,
-          type: "function",
-          function: {
-            name: tc.name,
-            arguments: tc.arguments || "{}",
-          },
-          ...(tc.extra_content ? { extra_content: tc.extra_content } : {}),
-        })),
+        tool_calls: completedCalls.map((tc) => {
+          let safeArgs = "{}";
+          try {
+            safeArgs = tc.arguments ? JSON.stringify(JSON.parse(tc.arguments)) : "{}";
+          } catch {
+            safeArgs = "{}";
+          }
+          return {
+            id: tc.id,
+            type: "function",
+            function: {
+              name: tc.name,
+              arguments: safeArgs,
+            },
+            ...(tc.extra_content ? { extra_content: tc.extra_content } : {}),
+          };
+        }),
       });
 
       // Execute each requested tool call against the authenticated remote MCP server.
