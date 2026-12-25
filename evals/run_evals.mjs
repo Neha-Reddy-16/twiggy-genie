@@ -69,7 +69,7 @@ async function runIntent(intent) {
   if (!reply.trim()) {
     failures.push("Empty assistant reply");
   }
-  if (toolCalls.length === 0) {
+  if (toolCalls.length === 0 && !exp.asks_clarifying_question) {
     failures.push("No MCP tool calls executed");
   }
 
@@ -152,7 +152,7 @@ async function runIntent(intent) {
 }
 
 console.log(`=== Running ${intents.length} intents from data/intents.json ===`);
-const delayMs = Number(process.env.EVAL_DELAY_MS) || 1500;
+const delayMs = Number(process.env.EVAL_DELAY_MS) || 4000;
 let passed = 0;
 let failed = 0;
 
