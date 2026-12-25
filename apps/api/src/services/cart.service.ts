@@ -1,10 +1,19 @@
-
 import { randomUUID } from "node:crypto";
-import { getDishById } from "./dish.service.js";
+import { checkDishSafety, getDishById } from "./dish.service.js";
+import { getRestaurantById } from "./restaurant.service.js";
+import type { UserProfile } from "./user.service.js";
+
+export const DELIVERY_FEE = 30;
 
 export interface CartItem {
   dish_id: string;
   name: string;
+  restaurant_id: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  prep_minutes: number;
   quantity: number;
   unit_price: number;
   line_total: number;
@@ -12,159 +21,291 @@ export interface CartItem {
 
 export interface Cart {
   id: string;
+  user_id: string;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
   items: CartItem[];
+  item_count: number;
   subtotal: number;
+  delivery_fee: number;
+  total: number;
   created_at: string;
   updated_at: string;
 }
 
-// Temporary in-memory storage.
-// Carts will be lost when the API server restarts.
-const carts = new Map<string, Cart>();
+export type CartOperationResult =
+  | { ok: true; cart: Cart }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      message: string;
+      details?: unknown;
+    };
 
-export function createCart(): Cart {
+const carts = new Map<string, Cart>();
+const activeCartByUser = new Map<string, string>();
+
+function recalculateCart(cart: Cart): void {
+  cart.item_count = cart.items.reduce((sum, item) => sum + item.quantity, 0);
+  cart.subtotal = Number(
+    cart.items.reduce((total, item) => total + item.line_total, 0).toFixed(2)
+  );
+  cart.delivery_fee = cart.items.length > 0 ? DELIVERY_FEE : 0;
+  cart.total = Number((cart.subtotal + cart.delivery_fee).toFixed(2));
+
+  if (cart.items.length === 0) {
+    cart.restaurant_id = null;
+    cart.restaurant_name = null;
+  } else {
+    const first = cart.items[0];
+    if (first) {
+      const rest = getRestaurantById(first.restaurant_id);
+      cart.restaurant_id = first.restaurant_id;
+      cart.restaurant_name = rest?.name ?? null;
+    }
+  }
+
+  cart.updated_at = new Date().toISOString();
+}
+
+export function createCart(userId: string): Cart {
   const now = new Date().toISOString();
 
   const cart: Cart = {
     id: randomUUID(),
+    user_id: userId,
+    restaurant_id: null,
+    restaurant_name: null,
     items: [],
+    item_count: 0,
     subtotal: 0,
+    delivery_fee: 0,
+    total: 0,
     created_at: now,
     updated_at: now,
   };
 
   carts.set(cart.id, cart);
+  activeCartByUser.set(userId, cart.id);
 
   return cart;
+}
+
+export function getOrCreateActiveCart(userId: string): Cart {
+  const activeId = activeCartByUser.get(userId);
+  if (activeId) {
+    const existing = carts.get(activeId);
+    if (existing && existing.user_id === userId) {
+      return existing;
+    }
+  }
+  return createCart(userId);
 }
 
 export function getCartById(id: string): Cart | undefined {
   return carts.get(id);
 }
 
+export function getCartForUser(cartId: string, userId: string): CartOperationResult {
+  const cart = carts.get(cartId);
+  if (!cart) {
+    return {
+      ok: false,
+      status: 404,
+      code: "CART_NOT_FOUND",
+      message: "Cart not found.",
+    };
+  }
+
+  if (cart.user_id !== userId) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN",
+      message: "You do not have access to this cart.",
+    };
+  }
+
+  return { ok: true, cart };
+}
+
 export function addItemToCart(
   cartId: string,
+  user: UserProfile,
   dishId: string,
   quantity: number
-): Cart | undefined {
-  const cart = carts.get(cartId);
+): CartOperationResult {
+  const cartCheck = getCartForUser(cartId, user.id);
+  if (!cartCheck.ok) {
+    return cartCheck;
+  }
+  const cart = cartCheck.cart;
+
   const dish = getDishById(dishId);
-
-  if (!cart || !dish) {
-    return undefined;
+  if (!dish) {
+    return {
+      ok: false,
+      status: 404,
+      code: "DISH_NOT_FOUND",
+      message: `Dish '${dishId}' not found.`,
+    };
   }
 
-  // Prevent adding dishes from different restaurants.
+  const restaurant = getRestaurantById(dish.restaurant_id);
+  if (!restaurant) {
+    return {
+      ok: false,
+      status: 404,
+      code: "RESTAURANT_NOT_FOUND",
+      message: `Restaurant '${dish.restaurant_id}' not found.`,
+    };
+  }
+
+  if (!restaurant.is_open) {
+    return {
+      ok: false,
+      status: 409,
+      code: "RESTAURANT_CLOSED",
+      message: `${restaurant.name} (${restaurant.id}) is currently closed and not accepting orders.`,
+    };
+  }
+
+  // Enforce strict diet and allergen safety for the authenticated user.
+  const safety = checkDishSafety(dish, user);
+  if (!safety.safe) {
+    return {
+      ok: false,
+      status: 422,
+      code: safety.allergens_ok ? "DIET_RESTRICTION" : "ALLERGEN_CONFLICT",
+      message: safety.reasons.join(" "),
+      details: {
+        dish_id: dish.id,
+        dish_name: dish.name,
+        dish_allergens: dish.allergens,
+        dish_veg_type: dish.veg_type,
+        dish_jain_friendly: dish.jain_friendly,
+        violated_allergens: safety.violated_allergens,
+        user_diet: user.diet,
+        user_allergens: user.allergens,
+      },
+    };
+  }
+
+  // Enforce single-restaurant cart rule.
   const firstItem = cart.items[0];
-
-  if (firstItem) {
-    const existingDish = getDishById(firstItem.dish_id);
-
-    if (!existingDish) {
-      return undefined;
-    }
-
-    if (existingDish.restaurant_id !== dish.restaurant_id) {
-      return undefined;
-    }
+  if (firstItem && firstItem.restaurant_id !== dish.restaurant_id) {
+    const existingRest = getRestaurantById(firstItem.restaurant_id);
+    return {
+      ok: false,
+      status: 409,
+      code: "MULTIPLE_RESTAURANTS",
+      message: `Your cart already contains items from ${existingRest?.name ?? firstItem.restaurant_id}. Clear the cart or create a new cart before adding items from ${restaurant.name}.`,
+      details: {
+        current_restaurant_id: firstItem.restaurant_id,
+        attempted_restaurant_id: dish.restaurant_id,
+      },
+    };
   }
 
-  // Check whether the dish already exists in the cart.
-  const existingItem = cart.items.find(
-    (item) => item.dish_id === dishId
-  );
+  const existingItem = cart.items.find((item) => item.dish_id === dish.id);
 
   if (existingItem) {
     existingItem.quantity += quantity;
-    existingItem.line_total =
-      existingItem.quantity * existingItem.unit_price;
+    existingItem.line_total = Number(
+      (existingItem.quantity * existingItem.unit_price).toFixed(2)
+    );
   } else {
     cart.items.push({
       dish_id: dish.id,
       name: dish.name,
+      restaurant_id: dish.restaurant_id,
+      veg_type: dish.veg_type,
+      jain_friendly: dish.jain_friendly,
+      spice_level: dish.spice_level,
+      allergens: Array.isArray(dish.allergens) ? [...dish.allergens] : [],
+      prep_minutes: dish.prep_minutes,
       quantity,
       unit_price: dish.price,
-      line_total: dish.price * quantity,
+      line_total: Number((dish.price * quantity).toFixed(2)),
     });
   }
 
-  // Recalculate cart subtotal.
-  cart.subtotal = cart.items.reduce(
-    (total, item) => total + item.line_total,
-    0
-  );
+  recalculateCart(cart);
+  activeCartByUser.set(user.id, cart.id);
 
-  cart.updated_at = new Date().toISOString();
-
-  return cart;
+  return { ok: true, cart };
 }
 
 export function updateCartItem(
   cartId: string,
+  userId: string,
   dishId: string,
   quantity: number
-): Cart | undefined {
-  const cart = carts.get(cartId);
-
-  if (!cart) {
-    return undefined;
+): CartOperationResult {
+  const cartCheck = getCartForUser(cartId, userId);
+  if (!cartCheck.ok) {
+    return cartCheck;
   }
+  const cart = cartCheck.cart;
 
   const item = cart.items.find(
-    (cartItem) => cartItem.dish_id === dishId
+    (cartItem) => cartItem.dish_id.toLowerCase() === dishId.toLowerCase()
   );
 
   if (!item) {
-    return undefined;
+    return {
+      ok: false,
+      status: 404,
+      code: "ITEM_NOT_FOUND",
+      message: `Dish '${dishId}' is not in the cart.`,
+    };
   }
 
   item.quantity = quantity;
-  item.line_total = item.unit_price * quantity;
+  item.line_total = Number((item.unit_price * quantity).toFixed(2));
+  recalculateCart(cart);
 
-  cart.subtotal = cart.items.reduce(
-    (total, cartItem) => total + cartItem.line_total,
-    0
-  );
-
-  cart.updated_at = new Date().toISOString();
-
-  return cart;
+  return { ok: true, cart };
 }
 
 export function removeItemFromCart(
   cartId: string,
+  userId: string,
   dishId: string
-): Cart | undefined {
-  const cart = carts.get(cartId);
+): CartOperationResult {
+  const cartCheck = getCartForUser(cartId, userId);
+  if (!cartCheck.ok) {
+    return cartCheck;
+  }
+  const cart = cartCheck.cart;
 
-  if (!cart) {
-    return undefined;
+  const beforeLen = cart.items.length;
+  cart.items = cart.items.filter(
+    (item) => item.dish_id.toLowerCase() !== dishId.toLowerCase()
+  );
+
+  if (cart.items.length === beforeLen) {
+    return {
+      ok: false,
+      status: 404,
+      code: "ITEM_NOT_FOUND",
+      message: `Dish '${dishId}' is not in the cart.`,
+    };
   }
 
-  cart.items = cart.items.filter(
-    (item) => item.dish_id !== dishId
-  );
-
-  cart.subtotal = cart.items.reduce(
-    (total, item) => total + item.line_total,
-    0
-  );
-
-  cart.updated_at = new Date().toISOString();
-
-  return cart;
+  recalculateCart(cart);
+  return { ok: true, cart };
 }
 
-export function clearCart(cartId: string): Cart | undefined {
-  const cart = carts.get(cartId);
-
-  if (!cart) {
-    return undefined;
+export function clearCart(cartId: string, userId: string): CartOperationResult {
+  const cartCheck = getCartForUser(cartId, userId);
+  if (!cartCheck.ok) {
+    return cartCheck;
   }
+  const cart = cartCheck.cart;
 
   cart.items = [];
-  cart.subtotal = 0;
-  cart.updated_at = new Date().toISOString();
-
-  return cart;
+  recalculateCart(cart);
+  return { ok: true, cart };
 }

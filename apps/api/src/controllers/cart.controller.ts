@@ -1,10 +1,10 @@
-
-import type { Request, Response } from "express";
+import type { Response } from "express";
 import { z } from "zod";
-
+import type { AuthenticatedRequest } from "../middleware/auth.middleware.js";
 import {
   createCart,
-  getCartById,
+  getOrCreateActiveCart,
+  getCartForUser,
   addItemToCart,
   updateCartItem,
   removeItemFromCart,
@@ -13,18 +13,23 @@ import {
 
 const addItemSchema = z.object({
   dish_id: z.string().min(1),
-  quantity: z.number().int().positive(),
+  quantity: z.number().int().positive().max(50),
 });
 
 const updateItemSchema = z.object({
-  quantity: z.number().int().positive(),
+  quantity: z.number().int().positive().max(50),
 });
 
 export function createCartController(
-  _req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const cart = createCart();
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
+  const cart = createCart(req.user.id);
 
   res.status(201).json({
     success: true,
@@ -33,29 +38,16 @@ export function createCartController(
   });
 }
 
-export function getCartController(
-  req: Request,
+export function getActiveCartController(
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const cartId = req.params.id;
-
-  if (typeof cartId !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid cart ID",
-    });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
     return;
   }
 
-  const cart = getCartById(cartId);
-
-  if (!cart) {
-    res.status(404).json({
-      success: false,
-      message: "Cart not found",
-    });
-    return;
-  }
+  const cart = getOrCreateActiveCart(req.user.id);
 
   res.status(200).json({
     success: true,
@@ -63,41 +55,76 @@ export function getCartController(
   });
 }
 
-export function addItemController(
-  req: Request,
+export function getCartController(
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const cartId = req.params.id;
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
 
+  const cartId = req.params.id;
   if (typeof cartId !== "string") {
-    res.status(400).json({
+    res.status(400).json({ success: false, message: "Invalid cart ID" });
+    return;
+  }
+
+  const result = getCartForUser(cartId, req.user.id);
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Invalid cart ID",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
 
-  const parsed = addItemSchema.safeParse(req.body);
+  res.status(200).json({
+    success: true,
+    data: result.cart,
+  });
+}
 
+export function addItemController(
+  req: AuthenticatedRequest,
+  res: Response
+): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
+  const cartId = req.params.id;
+  if (typeof cartId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid cart ID" });
+    return;
+  }
+
+  const parsed = addItemSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       success: false,
+      code: "INVALID_ITEM",
       message: "Invalid item details",
       errors: parsed.error.issues,
     });
     return;
   }
 
-  const cart = addItemToCart(
+  const result = addItemToCart(
     cartId,
+    req.user,
     parsed.data.dish_id,
     parsed.data.quantity
   );
 
-  if (!cart) {
-    res.status(404).json({
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Cart or dish not found",
+      code: result.code,
+      message: result.message,
+      ...(result.details !== undefined ? { details: result.details } : {}),
     });
     return;
   }
@@ -105,49 +132,50 @@ export function addItemController(
   res.status(200).json({
     success: true,
     message: "Item added to cart",
-    data: cart,
+    data: result.cart,
   });
 }
 
 export function updateItemController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
   const cartId = req.params.id;
   const dishId = req.params.dishId;
 
-  if (
-    typeof cartId !== "string" ||
-    typeof dishId !== "string"
-  ) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid cart or dish ID",
-    });
+  if (typeof cartId !== "string" || typeof dishId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid cart or dish ID" });
     return;
   }
 
   const parsed = updateItemSchema.safeParse(req.body);
-
   if (!parsed.success) {
     res.status(400).json({
       success: false,
+      code: "INVALID_QUANTITY",
       message: "Invalid quantity",
       errors: parsed.error.issues,
     });
     return;
   }
 
-  const cart = updateCartItem(
+  const result = updateCartItem(
     cartId,
+    req.user.id,
     dishId,
     parsed.data.quantity
   );
 
-  if (!cart) {
-    res.status(404).json({
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Cart or cart item not found",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
@@ -155,79 +183,67 @@ export function updateItemController(
   res.status(200).json({
     success: true,
     message: "Cart item updated",
-    data: cart,
+    data: result.cart,
   });
 }
 
 export function removeItemController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
   const cartId = req.params.id;
   const dishId = req.params.dishId;
 
-  if (
-    typeof cartId !== "string" ||
-    typeof dishId !== "string"
-  ) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid cart or dish ID",
-    });
+  if (typeof cartId !== "string" || typeof dishId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid cart or dish ID" });
     return;
   }
 
-  const existingCart = getCartById(cartId);
+  const result = removeItemFromCart(cartId, req.user.id, dishId);
 
-  if (!existingCart) {
-    res.status(404).json({
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Cart not found",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
-
-  const itemExists = existingCart.items.some(
-    (item) => item.dish_id === dishId
-  );
-
-  if (!itemExists) {
-    res.status(404).json({
-      success: false,
-      message: "Cart item not found",
-    });
-    return;
-  }
-
-  const cart = removeItemFromCart(cartId, dishId);
 
   res.status(200).json({
     success: true,
     message: "Item removed from cart",
-    data: cart,
+    data: result.cart,
   });
 }
 
 export function clearCartController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const cartId = req.params.id;
-
-  if (typeof cartId !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid cart ID",
-    });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
     return;
   }
 
-  const cart = clearCart(cartId);
+  const cartId = req.params.id;
+  if (typeof cartId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid cart ID" });
+    return;
+  }
 
-  if (!cart) {
-    res.status(404).json({
+  const result = clearCart(cartId, req.user.id);
+
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Cart not found",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
@@ -235,6 +251,6 @@ export function clearCartController(
   res.status(200).json({
     success: true,
     message: "Cart cleared",
-    data: cart,
+    data: result.cart,
   });
 }
