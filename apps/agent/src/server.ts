@@ -284,11 +284,15 @@ app.post("/chat", async (req: Request, res: Response) => {
           history,
           emit,
         });
+        // Guard against silent empty replies (e.g., reasoning-only <think> output or exhausted tool loop).
+        if (!emittedAnyText) {
+          throw new Error("EMPTY_LLM_REPLY");
+        }
       } catch (llmErr) {
         const msg = llmErr instanceof Error ? llmErr.message : String(llmErr);
-        const isQuotaOrSpike = /rate limit|429|503|unavailable/i.test(msg);
+        const isRecoverable = /rate limit|429|503|unavailable|EMPTY_LLM_REPLY/i.test(msg);
 
-        if (!emittedAnyText && isQuotaOrSpike) {
+        if (!emittedAnyText && isRecoverable) {
           // 1) Try Groq as backup LLM if Gemini failed and GROQ_API_KEY is configured.
           const backupGroqKey = process.env.GROQ_API_KEY?.trim();
           let recovered = false;
