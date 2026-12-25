@@ -362,6 +362,10 @@ export async function runOpenAiCompatMcpAgent(params: {
         return;
       }
 
+      // If we hit the last allowed tool round without emitting a text reply,
+      // ask the model once more with tool_choice="none" so the user always gets an answer.
+      const isFinalToolRound = round === MAX_TOOL_ROUNDS - 1;
+
       messages.push({
         role: "assistant",
         content: assistantText || null,
@@ -467,6 +471,56 @@ export async function runOpenAiCompatMcpAgent(params: {
             name: tc.name,
             content: JSON.stringify({ success: false, message: msg }),
           });
+        }
+      }
+
+      if (isFinalToolRound) {
+        const finalResp = await fetchWithRateLimitRetry(
+          endpoint,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              model: config.model,
+              messages,
+              tools,
+              tool_choice: "none",
+              temperature: 0.2,
+              max_tokens: 1024,
+              stream: true,
+            }),
+          },
+          config.provider
+        );
+        if (finalResp.ok && finalResp.body) {
+          const fReader = finalResp.body.getReader();
+          const fDecoder = new TextDecoder();
+          let fBuf = "";
+          while (true) {
+            const { value, done } = await fReader.read();
+            if (done) break;
+            fBuf += fDecoder.decode(value, { stream: true });
+            let nl = fBuf.indexOf("\n");
+            while (nl !== -1) {
+              const line = fBuf.slice(0, nl).trim();
+              fBuf = fBuf.slice(nl + 1);
+              nl = fBuf.indexOf("\n");
+              if (!line.startsWith("data:")) continue;
+              const s = line.slice(5).trim();
+              if (s === "[DONE]") continue;
+              try {
+                const p = JSON.parse(s) as {
+                  choices?: { delta?: { content?: string | null } }[];
+                };
+                const d = p.choices?.[0]?.delta?.content;
+                if (typeof d === "string" && d.length > 0) {
+                  emitFilteredText(d);
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+          }
         }
       }
     }
