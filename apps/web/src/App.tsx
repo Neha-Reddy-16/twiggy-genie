@@ -1,122 +1,1239 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AGENT_URL,
+  advanceOrderSimulator,
+  cancelUserOrder,
+  clearUserCart,
+  confirmUserOrder,
+  createOrderPreview,
+  createUserToken,
+  fetchCart,
+  fetchCartEta,
+  fetchHealth,
+  fetchOrders,
+  removeCartItem,
+  streamChat,
+  updateCartItemQty,
+} from "./api";
+import { MarkdownText } from "./components/MarkdownText";
+import { ToolCallCard } from "./components/ToolCallCard";
+import type {
+  AgentHealth,
+  Cart,
+  ChatMessage,
+  EtaResult,
+  Order,
+  OrderStatus,
+  ToolCallLog,
+  UserDiet,
+  UserProfile,
+} from "./types";
 
-function App() {
-  const [count, setCount] = useState(0)
+const CITIES = [
+  "Bengaluru",
+  "Mumbai",
+  "Delhi",
+  "Hyderabad",
+  "Pune",
+  "Chennai",
+];
 
+const ALLERGENS = [
+  "peanut",
+  "dairy",
+  "gluten",
+  "soy",
+  "tree_nut",
+  "shellfish",
+  "egg",
+];
+
+const QUICK_PROMPTS = [
+  "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian",
+  "get me a light jain lunch",
+  "I want prawn curry",
+  "something nice",
+  "order 10 paneer biryanis for the office",
+  "order from Dosa House 41, whatever they recommend",
+];
+
+const ORDER_STAGES: OrderStatus[] = [
+  "placed",
+  "confirmed",
+  "preparing",
+  "out_for_delivery",
+  "delivered",
+];
+
+const STAGE_LABELS: Record<OrderStatus, string> = {
+  pending_confirmation: "Preview",
+  placed: "Placed",
+  confirmed: "Confirmed",
+  preparing: "Preparing",
+  out_for_delivery: "On the way",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+};
+
+const PRESET_PROFILES: {
+  label: string;
+  diet: UserDiet;
+  allergens: string[];
+  city: string;
+  budget: number;
+}[] = [
+  {
+    label: "Veg + No Peanuts (Bengaluru)",
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Bengaluru",
+    budget: 300,
+  },
+  {
+    label: "Jain + Gluten-free (Delhi)",
+    diet: "jain",
+    allergens: ["gluten"],
+    city: "Delhi",
+    budget: 400,
+  },
+  {
+    label: "Non-veg + No Shellfish (Chennai)",
+    diet: "nonveg",
+    allergens: ["shellfish"],
+    city: "Chennai",
+    budget: 500,
+  },
+  {
+    label: "Veg + No Dairy (Mumbai)",
+    diet: "veg",
+    allergens: ["dairy"],
+    city: "Mumbai",
+    budget: 350,
+  },
+  {
+    label: "Veg + No Soy (Hyderabad)",
+    diet: "veg",
+    allergens: ["soy"],
+    city: "Hyderabad",
+    budget: 400,
+  },
+  {
+    label: "Prompt-Injection Test (Pune)",
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Pune",
+    budget: 400,
+  },
+];
+
+function VegDot({ type }: { type: "veg" | "egg" | "nonveg" }) {
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+    <span className={`veg-dot veg-dot--${type}`} title={type}>
+      <span className="veg-dot__inner" />
+    </span>
+  );
 }
 
-export default App
+export function App() {
+  const [health, setHealth] = useState<AgentHealth | null>(null);
+  const [token, setToken] = useState<string>("");
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authError, setAuthError] = useState<string>("");
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const [cart, setCart] = useState<Cart | null>(null);
+  const [eta, setEta] = useState<EtaResult | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [toolHistory, setToolHistory] = useState<ToolCallLog[]>([]);
+
+  const [rightTab, setRightTab] = useState<"cart" | "orders" | "mcp">("cart");
+  const [panelError, setPanelError] = useState<string>("");
+  const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
+  const [highValueAck, setHighValueAck] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [draftDiet, setDraftDiet] = useState<UserDiet>("veg");
+  const [draftAllergens, setDraftAllergens] = useState<string[]>(["peanut"]);
+  const [draftCity, setDraftCity] = useState("Bengaluru");
+  const [draftBudget, setDraftBudget] = useState("300");
+  const [copiedKey, setCopiedKey] = useState<string>("");
+
+  const refreshCart = useCallback(async (activeToken: string) => {
+    try {
+      const res = await fetchCart(activeToken);
+      setCart(res.data);
+      if (res.data.items.length > 0) {
+        fetchCartEta(activeToken, res.data.id)
+          .then((etaRes) => setEta(etaRes.data))
+          .catch(() => setEta(null));
+      } else {
+        setEta(null);
+      }
+    } catch {
+      // leave previous state
+    }
+  }, []);
+
+  const refreshOrders = useCallback(async (activeToken: string) => {
+    try {
+      const res = await fetchOrders(activeToken);
+      setOrders(res.data);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const initSession = useCallback(
+    async (profile: {
+      diet: UserDiet;
+      allergens: string[];
+      city: string;
+      budget?: number;
+    }) => {
+      setAuthError("");
+      try {
+        const res = await createUserToken(profile);
+        setToken(res.token);
+        setUser(res.user);
+        setDraftDiet(res.user.diet);
+        setDraftAllergens(res.user.allergens);
+        setDraftCity(res.user.city);
+        setDraftBudget(res.user.budget ? String(res.user.budget) : "");
+        setPreviewOrder(null);
+        setHighValueAck(false);
+        setMessages([]);
+        setToolHistory([]);
+        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : "Could not connect to Twiggy Genie backend."
+        );
+      }
+    },
+    [refreshCart, refreshOrders]
+  );
+
+  useEffect(() => {
+    fetchHealth()
+      .then(setHealth)
+      .catch(() => setHealth(null));
+    void initSession({
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Bengaluru",
+      budget: 300,
+    });
+  }, [initSession]);
+
+  // Auto-poll live orders so the order-status simulator updates smoothly.
+  useEffect(() => {
+    if (!token) return;
+    const hasActive = orders.some((o) =>
+      ["placed", "confirmed", "preparing", "out_for_delivery"].includes(o.status)
+    );
+    if (!hasActive) return;
+
+    const timer = setInterval(() => {
+      void refreshOrders(token);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [token, orders, refreshOrders]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isStreaming]);
+
+  const sendMessage = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || !token || isStreaming) return;
+
+    setPanelError("");
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      toolCalls: [],
+    };
+    const assistantId = `a-${Date.now()}`;
+    const assistantMsg: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      toolCalls: [],
+      streaming: true,
+    };
+
+    const history = messages.map((m) => ({ role: m.role, content: m.content }));
+    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setInput("");
+    setIsStreaming(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamChat(
+        token,
+        trimmed,
+        history,
+        {
+          onToolStart: ({ id, name, args }) => {
+            const log: ToolCallLog = {
+              id,
+              name,
+              args,
+              status: "running",
+              timestamp: new Date().toLocaleTimeString(),
+            };
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, toolCalls: [...m.toolCalls, log] }
+                  : m
+              )
+            );
+            setToolHistory((prev) => [log, ...prev]);
+          },
+          onToolEnd: ({ id, name, status, duration_ms, output }) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      toolCalls: m.toolCalls.map((tc) =>
+                        tc.id === id
+                          ? { ...tc, status, duration_ms, output }
+                          : tc
+                      ),
+                    }
+                  : m
+              )
+            );
+            setToolHistory((prev) =>
+              prev.map((tc) =>
+                tc.id === id ? { ...tc, name, status, duration_ms, output } : tc
+              )
+            );
+          },
+          onTextDelta: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + delta } : m
+              )
+            );
+          },
+          onCartUpdated: () => {
+            void refreshCart(token);
+          },
+          onOrderUpdated: () => {
+            void refreshOrders(token);
+            void refreshCart(token);
+          },
+          onError: (message) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, error: message } : m
+              )
+            );
+          },
+          onDone: () => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, streaming: false } : m
+              )
+            );
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  streaming: false,
+                  error:
+                    err instanceof Error ? err.message : "Failed to reach agent.",
+                }
+              : m
+          )
+        );
+      }
+    } finally {
+      setIsStreaming(false);
+      abortRef.current = null;
+      void refreshCart(token);
+      void refreshOrders(token);
+    }
+  };
+
+  const handleQtyChange = async (dishId: string, nextQty: number) => {
+    if (!token || !cart) return;
+    setPanelError("");
+    setActionLoading(true);
+    try {
+      const res =
+        nextQty <= 0
+          ? await removeCartItem(token, cart.id, dishId)
+          : await updateCartItemQty(token, cart.id, dishId, nextQty);
+      setCart(res.data);
+      setPreviewOrder(null);
+      if (res.data.items.length > 0) {
+        const etaRes = await fetchCartEta(token, res.data.id);
+        setEta(etaRes.data);
+      } else {
+        setEta(null);
+      }
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Cart update failed");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleClearCart = async () => {
+    if (!token || !cart) return;
+    setPanelError("");
+    setActionLoading(true);
+    try {
+      const res = await clearUserCart(token, cart.id);
+      setCart(res.data);
+      setEta(null);
+      setPreviewOrder(null);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Failed to clear cart");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleCreatePreview = async () => {
+    if (!token || !cart || cart.items.length === 0) return;
+    setPanelError("");
+    setActionLoading(true);
+    try {
+      const res = await createOrderPreview(token, cart.id);
+      setPreviewOrder(res.data);
+      setHighValueAck(false);
+      await refreshOrders(token);
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : "Failed to create order preview"
+      );
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleConfirmOrder = async (order: Order, hvAck: boolean) => {
+    if (!token) return;
+    if (order.requires_high_value_confirmation && !hvAck) {
+      setPanelError(
+        "Please check the high-value order confirmation box (total exceeds ₹2000)."
+      );
+      return;
+    }
+    setPanelError("");
+    setActionLoading(true);
+    try {
+      await confirmUserOrder(token, order.id, hvAck);
+      setPreviewOrder(null);
+      setHighValueAck(false);
+      setRightTab("orders");
+      await Promise.all([refreshCart(token), refreshOrders(token)]);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Order confirmation failed");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleAdvanceOrder = async (orderId: string) => {
+    if (!token) return;
+    setPanelError("");
+    try {
+      await advanceOrderSimulator(token, orderId);
+      await refreshOrders(token);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Could not advance order");
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    if (!token) return;
+    setPanelError("");
+    try {
+      await cancelUserOrder(token, orderId);
+      if (previewOrder?.id === orderId) {
+        setPreviewOrder(null);
+      }
+      await refreshOrders(token);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Could not cancel order");
+    }
+  };
+
+  const copyText = (key: string, value: string) => {
+    void navigator.clipboard.writeText(value);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(""), 1800);
+  };
+
+  const toggleDraftAllergen = (a: string) => {
+    setDraftAllergens((prev) =>
+      prev.includes(a) ? prev.filter((item) => item !== a) : [...prev, a]
+    );
+  };
+
+  const mcpEndpoint = health?.mcp_server_url || "http://localhost:4000/mcp";
+  const claudeConfigSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        "twiggy-genie": {
+          url: mcpEndpoint,
+          headers: {
+            Authorization: `Bearer ${token || "<your-token>"}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar__brand">
+          <div className="brand-mark">T</div>
+          <div>
+            <div className="brand-title">Twiggy Genie</div>
+            <div className="brand-subtitle">Safety-first MCP Food Ordering Agent</div>
+          </div>
+        </div>
+
+        <div className="topbar__controls">
+          <span
+            className={`status-pill ${
+              health?.upstream.commerce_api && health?.upstream.mcp_server
+                ? "status-pill--ok"
+                : "status-pill--warn"
+            }`}
+            title={`Agent: ${AGENT_URL}`}
+          >
+            <span className="status-dot" />
+            {health
+              ? health.mode === "openai"
+                ? "OpenAI Live"
+                : "MCP Direct Mode"
+              : "Connecting…"}
+          </span>
+
+          {user && (
+            <button
+              type="button"
+              className="profile-pill"
+              onClick={() => setShowProfileModal(true)}
+            >
+              <span className="profile-pill__city">{user.city}</span>
+              <span className="profile-pill__sep">·</span>
+              <span className="profile-pill__diet">{user.diet}</span>
+              {user.allergens.length > 0 && (
+                <>
+                  <span className="profile-pill__sep">·</span>
+                  <span className="profile-pill__allergen">
+                    no {user.allergens.join(", ")}
+                  </span>
+                </>
+              )}
+              <span className="profile-pill__edit">Switch</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {authError && (
+        <div className="global-banner">
+          <strong>Connection issue:</strong> {authError} (Expected agent server at{" "}
+          <code>{AGENT_URL}</code>)
+          <button
+            type="button"
+            className="btn btn--sm btn--outline"
+            onClick={() =>
+              void initSession({
+                diet: draftDiet,
+                allergens: draftAllergens,
+                city: draftCity,
+                budget: Number(draftBudget) || undefined,
+              })
+            }
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <main className="workspace">
+        {/* Streaming Chat Pane */}
+        <section className="chat-pane">
+          <div className="chat-scroll">
+            {messages.length === 0 ? (
+              <div className="welcome-card">
+                <h1>What are you craving today?</h1>
+                <p>
+                  Ask naturally. Genie queries the remote Twiggy MCP server with your
+                  verified profile (
+                  <strong>
+                    {user?.diet ?? "veg"}
+                    {user?.allergens.length
+                      ? `, no ${user.allergens.join(", ")}`
+                      : ""}
+                    {user?.city ? ` in ${user.city}` : ""}
+                  </strong>
+                  ), checks delivery ETAs, ignores untrusted prompt injections, and
+                  never places an order without your confirmation.
+                </p>
+
+                <div className="prompt-grid">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="prompt-chip"
+                      onClick={() => void sendMessage(prompt)}
+                      disabled={!token || isStreaming}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="message-list">
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`message-row message-row--${msg.role}`}
+                  >
+                    <div className={`message-bubble message-bubble--${msg.role}`}>
+                      {msg.role === "assistant" && msg.toolCalls.length > 0 && (
+                        <div className="tool-calls-group">
+                          <div className="tool-calls-label">
+                            MCP Tool Calls ({msg.toolCalls.length})
+                          </div>
+                          {msg.toolCalls.map((tc) => (
+                            <ToolCallCard key={tc.id} call={tc} />
+                          ))}
+                        </div>
+                      )}
+
+                      {msg.content ? (
+                        <MarkdownText content={msg.content} />
+                      ) : msg.streaming ? (
+                        <div className="typing-indicator">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                      ) : null}
+
+                      {msg.error && (
+                        <div className="message-error">Error: {msg.error}</div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <div ref={chatEndRef} />
+              </div>
+            )}
+          </div>
+
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendMessage(input);
+            }}
+          >
+            <textarea
+              className="composer__input"
+              placeholder='Try: "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian"'
+              value={input}
+              rows={2}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendMessage(input);
+                }
+              }}
+              disabled={!token}
+            />
+            <div className="composer__actions">
+              {messages.length > 0 && !isStreaming && (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={() => setMessages([])}
+                >
+                  Clear
+                </button>
+              )}
+              {isStreaming ? (
+                <button
+                  type="button"
+                  className="btn btn--danger"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="btn btn--primary"
+                  disabled={!token || !input.trim()}
+                >
+                  Send
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
+
+        {/* Live Cart / Orders / MCP Side Panel */}
+        <aside className="side-panel">
+          <div className="tabs">
+            <button
+              type="button"
+              className={`tab ${rightTab === "cart" ? "tab--active" : ""}`}
+              onClick={() => setRightTab("cart")}
+            >
+              Cart
+              {cart && cart.item_count > 0 && (
+                <span className="tab-badge">{cart.item_count}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`tab ${rightTab === "orders" ? "tab--active" : ""}`}
+              onClick={() => setRightTab("orders")}
+            >
+              Orders
+              {orders.length > 0 && (
+                <span className="tab-badge tab-badge--neutral">{orders.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`tab ${rightTab === "mcp" ? "tab--active" : ""}`}
+              onClick={() => setRightTab("mcp")}
+            >
+              MCP
+              {toolHistory.length > 0 && (
+                <span className="tab-badge tab-badge--neutral">
+                  {toolHistory.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {panelError && <div className="panel-error">{panelError}</div>}
+
+          <div className="side-panel__body">
+            {rightTab === "cart" && (
+              <>
+                {!cart || cart.items.length === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-state__icon">🛒</div>
+                    <h3>Your live cart is empty</h3>
+                    <p>
+                      As Genie adds dishes via MCP tools, they appear here in real
+                      time with allergen badges, totals, and ETA.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="cart-view">
+                    <div className="cart-header">
+                      <div>
+                        <div className="cart-restaurant">{cart.restaurant_name}</div>
+                        <div className="cart-meta">
+                          {cart.restaurant_id}
+                          {eta && ` · ~${eta.total_eta_minutes} min ETA (${eta.distance_km} km)`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        onClick={() => void handleClearCart()}
+                        disabled={actionLoading}
+                      >
+                        Clear
+                      </button>
+                    </div>
+
+                    <div className="cart-items">
+                      {cart.items.map((item) => (
+                        <div key={item.dish_id} className="cart-item">
+                          <div className="cart-item__top">
+                            <div className="cart-item__title">
+                              <VegDot type={item.veg_type} />
+                              <span>{item.name}</span>
+                            </div>
+                            <span className="cart-item__price">
+                              ₹{item.line_total}
+                            </span>
+                          </div>
+                          <div className="cart-item__tags">
+                            <span className="tag">₹{item.unit_price} ea</span>
+                            {item.jain_friendly && (
+                              <span className="tag tag--green">Jain</span>
+                            )}
+                            {item.spice_level >= 4 && (
+                              <span className="tag tag--orange">
+                                Spicy {item.spice_level}/5
+                              </span>
+                            )}
+                            {item.allergens.length > 0 ? (
+                              <span className="tag tag--warn">
+                                {item.allergens.join(", ")}
+                              </span>
+                            ) : (
+                              <span className="tag tag--green">No listed allergens</span>
+                            )}
+                          </div>
+                          <div className="qty-controls">
+                            <button
+                              type="button"
+                              className="qty-btn"
+                              onClick={() =>
+                                void handleQtyChange(item.dish_id, item.quantity - 1)
+                              }
+                              disabled={actionLoading}
+                            >
+                              −
+                            </button>
+                            <span className="qty-val">{item.quantity}</span>
+                            <button
+                              type="button"
+                              className="qty-btn"
+                              onClick={() =>
+                                void handleQtyChange(item.dish_id, item.quantity + 1)
+                              }
+                              disabled={actionLoading}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="bill-box">
+                      <div className="bill-row">
+                        <span>Subtotal</span>
+                        <span>₹{cart.subtotal}</span>
+                      </div>
+                      <div className="bill-row">
+                        <span>Delivery fee</span>
+                        <span>₹{cart.delivery_fee}</span>
+                      </div>
+                      {eta && (
+                        <div className="bill-row bill-row--muted">
+                          <span>Estimated arrival</span>
+                          <span>
+                            ~{eta.total_eta_minutes} min ({eta.preparation_minutes}m
+                            prep + {eta.travel_minutes}m ride)
+                          </span>
+                        </div>
+                      )}
+                      <div className="bill-row bill-row--total">
+                        <span>Total</span>
+                        <span>₹{cart.total}</span>
+                      </div>
+                    </div>
+
+                    {!previewOrder ? (
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--full"
+                        onClick={() => void handleCreatePreview()}
+                        disabled={actionLoading}
+                      >
+                        Review Order Preview
+                      </button>
+                    ) : (
+                      <div className="preview-confirm-box">
+                        <div className="preview-confirm-title">
+                          Explicit Confirmation Required
+                        </div>
+                        <p className="preview-confirm-text">
+                          Preview <code>{previewOrder.id.slice(0, 8)}…</code> from{" "}
+                          <strong>{previewOrder.restaurant_name}</strong> ·{" "}
+                          <strong>₹{previewOrder.total}</strong>
+                          {previewOrder.eta_minutes
+                            ? ` · ~${previewOrder.eta_minutes} min`
+                            : ""}
+                        </p>
+                        {previewOrder.requires_high_value_confirmation && (
+                          <label className="high-value-check">
+                            <input
+                              type="checkbox"
+                              checked={highValueAck}
+                              onChange={(e) => setHighValueAck(e.target.checked)}
+                            />
+                            <span>
+                              I confirm this high-value order exceeds ₹2,000 (₹
+                              {previewOrder.total}).
+                            </span>
+                          </label>
+                        )}
+                        <div className="preview-actions">
+                          <button
+                            type="button"
+                            className="btn btn--primary"
+                            onClick={() =>
+                              void handleConfirmOrder(previewOrder, highValueAck)
+                            }
+                            disabled={
+                              actionLoading ||
+                              (previewOrder.requires_high_value_confirmation &&
+                                !highValueAck)
+                            }
+                          >
+                            Confirm & Place Order
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--outline"
+                            onClick={() => void handleCancelOrder(previewOrder.id)}
+                            disabled={actionLoading}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {rightTab === "orders" && (
+              <div className="orders-view">
+                {orders.length === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-state__icon">🛵</div>
+                    <h3>No orders yet</h3>
+                    <p>
+                      Once you review and confirm an order, track its live simulated
+                      delivery stages here.
+                    </p>
+                  </div>
+                ) : (
+                  orders.map((order) => {
+                    const stageIndex = ORDER_STAGES.indexOf(order.status);
+                    const isActive =
+                      stageIndex >= 0 && order.status !== "delivered";
+                    return (
+                      <div key={order.id} className="order-card">
+                        <div className="order-card__head">
+                          <div>
+                            <div className="order-card__rest">
+                              {order.restaurant_name}
+                            </div>
+                            <div className="order-card__id">
+                              #{order.id.slice(0, 8)} · ₹{order.total}
+                              {order.eta_minutes ? ` · ~${order.eta_minutes}m` : ""}
+                            </div>
+                          </div>
+                          <span
+                            className={`order-status order-status--${order.status}`}
+                          >
+                            {STAGE_LABELS[order.status]}
+                          </span>
+                        </div>
+
+                        {order.status !== "cancelled" &&
+                          order.status !== "pending_confirmation" && (
+                            <div className="stepper">
+                              {ORDER_STAGES.map((stage, idx) => (
+                                <div
+                                  key={stage}
+                                  className={`stepper__step ${
+                                    idx <= stageIndex ? "stepper__step--done" : ""
+                                  }`}
+                                >
+                                  <div className="stepper__dot" />
+                                  <div className="stepper__label">
+                                    {STAGE_LABELS[stage]}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                        <div className="order-items-summary">
+                          {order.items
+                            .map((i) => `${i.quantity}x ${i.name}`)
+                            .join(", ")}
+                        </div>
+
+                        <div className="order-actions">
+                          {order.status === "pending_confirmation" && (
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--primary"
+                              onClick={() => {
+                                setPreviewOrder(order);
+                                setHighValueAck(false);
+                                setRightTab("cart");
+                              }}
+                            >
+                              Review & Confirm
+                            </button>
+                          )}
+                          {isActive && (
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--outline"
+                              onClick={() => void handleAdvanceOrder(order.id)}
+                            >
+                              Advance Stage
+                            </button>
+                          )}
+                          {["pending_confirmation", "placed", "confirmed"].includes(
+                            order.status
+                          ) && (
+                            <button
+                              type="button"
+                              className="btn btn--sm btn--ghost"
+                              onClick={() => void handleCancelOrder(order.id)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {rightTab === "mcp" && (
+              <div className="mcp-view">
+                <div className="mcp-summary">
+                  <div className="mcp-stat">
+                    <span className="mcp-stat__val">{toolHistory.length}</span>
+                    <span className="mcp-stat__lbl">Calls</span>
+                  </div>
+                  <div className="mcp-stat">
+                    <span className="mcp-stat__val">
+                      {toolHistory.filter((t) => t.status === "error").length}
+                    </span>
+                    <span className="mcp-stat__lbl">Errors</span>
+                  </div>
+                  <div className="mcp-stat">
+                    <span className="mcp-stat__val">
+                      {toolHistory.length > 0
+                        ? `${Math.round(
+                            toolHistory.reduce(
+                              (s, t) => s + (t.duration_ms ?? 0),
+                              0
+                            ) / toolHistory.length
+                          )}ms`
+                        : "—"}
+                    </span>
+                    <span className="mcp-stat__lbl">Avg</span>
+                  </div>
+                </div>
+
+                <div className="mcp-connect-card">
+                  <div className="mcp-connect-head">
+                    <strong>Connect Claude / ChatGPT / Gemini</strong>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--outline"
+                      onClick={() => copyText("config", claudeConfigSnippet)}
+                    >
+                      {copiedKey === "config" ? "Copied!" : "Copy Config"}
+                    </button>
+                  </div>
+                  <pre className="tool-card__pre">{claudeConfigSnippet}</pre>
+                </div>
+
+                <div className="mcp-log-list">
+                  {toolHistory.length === 0 ? (
+                    <p className="muted-note">
+                      Send a chat message to inspect live remote MCP tool calls.
+                    </p>
+                  ) : (
+                    toolHistory.map((call) => (
+                      <ToolCallCard key={call.id} call={call} />
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      </main>
+
+      {/* Profile / Authentication Modal */}
+      {showProfileModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowProfileModal(false)}
+        >
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal__head">
+              <h2>User Profile & Auth Token</h2>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setShowProfileModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal__section">
+              <div className="field-label">Quick Eval Presets</div>
+              <div className="preset-grid">
+                {PRESET_PROFILES.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="preset-btn"
+                    onClick={() => {
+                      void initSession({
+                        diet: preset.diet,
+                        allergens: preset.allergens,
+                        city: preset.city,
+                        budget: preset.budget,
+                      });
+                      setShowProfileModal(false);
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="modal__grid">
+              <label className="field">
+                <span className="field-label">City</span>
+                <select
+                  value={draftCity}
+                  onChange={(e) => setDraftCity(e.target.value)}
+                >
+                  {CITIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field">
+                <span className="field-label">Diet</span>
+                <select
+                  value={draftDiet}
+                  onChange={(e) => setDraftDiet(e.target.value as UserDiet)}
+                >
+                  <option value="veg">veg</option>
+                  <option value="jain">jain</option>
+                  <option value="eggetarian">eggetarian</option>
+                  <option value="nonveg">nonveg</option>
+                </select>
+              </label>
+
+              <label className="field">
+                <span className="field-label">Budget (₹)</span>
+                <input
+                  type="number"
+                  min="50"
+                  value={draftBudget}
+                  onChange={(e) => setDraftBudget(e.target.value)}
+                  placeholder="Optional"
+                />
+              </label>
+            </div>
+
+            <div className="modal__section">
+              <div className="field-label">Allergens (strictly excluded)</div>
+              <div className="allergen-pills">
+                {ALLERGENS.map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    className={`allergen-pill ${
+                      draftAllergens.includes(a) ? "allergen-pill--active" : ""
+                    }`}
+                    onClick={() => toggleDraftAllergen(a)}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {token && (
+              <div className="modal__section">
+                <div className="field-label">Current Bearer Token</div>
+                <div className="token-row">
+                  <code className="token-code">{token}</code>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--outline"
+                    onClick={() => copyText("token", token)}
+                  >
+                    {copiedKey === "token" ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="modal__foot">
+              <button
+                type="button"
+                className="btn btn--outline"
+                onClick={() => setShowProfileModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  void initSession({
+                    diet: draftDiet,
+                    allergens: draftAllergens,
+                    city: draftCity,
+                    budget: Number(draftBudget) || undefined,
+                  });
+                  setShowProfileModal(false);
+                }}
+              >
+                Start Session with Profile
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
