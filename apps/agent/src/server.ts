@@ -265,7 +265,9 @@ app.post("/chat", async (req: Request, res: Response) => {
     },
   });
 
+  let emittedAnyText = false;
   const emit = (event: StreamEvent) => {
+    if (event.type === "text_delta") emittedAnyText = true;
     if (!res.writableEnded) {
       writeSse(res, event);
     }
@@ -273,14 +275,76 @@ app.post("/chat", async (req: Request, res: Response) => {
 
   try {
     if (llm.mode === "openai_compat") {
-      await runOpenAiCompatMcpAgent({
-        config: llm,
-        token,
-        user,
-        message,
-        history,
-        emit,
-      });
+      try {
+        await runOpenAiCompatMcpAgent({
+          config: llm,
+          token,
+          user,
+          message,
+          history,
+          emit,
+        });
+      } catch (llmErr) {
+        const msg = llmErr instanceof Error ? llmErr.message : String(llmErr);
+        const isQuotaOrSpike = /rate limit|429|503|unavailable/i.test(msg);
+
+        if (!emittedAnyText && isQuotaOrSpike) {
+          // 1) Try Groq as backup LLM if Gemini failed and GROQ_API_KEY is configured.
+          const backupGroqKey = process.env.GROQ_API_KEY?.trim();
+          let recovered = false;
+          if (llm.provider !== "groq" && backupGroqKey && backupGroqKey.length >= 16) {
+            try {
+              emit({
+                type: "meta",
+                data: {
+                  mode: "openai_compat",
+                  provider: "groq",
+                  model: process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b",
+                  fallback_reason: `${llm.provider} quota/availability limit`,
+                },
+              });
+              await runOpenAiCompatMcpAgent({
+                config: {
+                  provider: "groq",
+                  mode: "openai_compat",
+                  apiKey: backupGroqKey,
+                  baseUrl: (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/+$/, ""),
+                  model: process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-120b",
+                },
+                token,
+                user,
+                message,
+                history,
+                emit,
+              });
+              recovered = true;
+            } catch (backupErr) {
+              console.warn("Backup Groq LLM also failed:", backupErr);
+            }
+          }
+
+          // 2) Final safety net: real MCP Direct mode so live users/evaluators never hit a dead screen.
+          if (!recovered && !emittedAnyText) {
+            emit({
+              type: "meta",
+              data: {
+                mode: "mcp_direct",
+                provider: "mcp_direct",
+                fallback_reason: `${llm.provider} rate limit (429)`,
+              },
+            });
+            await runFallbackMcpAgent({
+              token,
+              user,
+              message,
+              history,
+              emit,
+            });
+          }
+        } else {
+          throw llmErr;
+        }
+      }
     } else if (llm.mode === "openai") {
       const { agent, mcpServer } = await createTwiggyAgent(token, user);
       try {
