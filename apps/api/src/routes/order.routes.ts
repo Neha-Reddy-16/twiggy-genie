@@ -1,25 +1,23 @@
-
 import { Router } from "express";
-
+import { requireAuth } from "../middleware/auth.middleware.js";
 import {
   createOrderPreviewController,
   confirmOrderController,
   getOrderController,
+  listOrdersController,
   cancelOrderController,
+  advanceOrderStatusController,
 } from "../controllers/order.controller.js";
 
 const router = Router();
 
-// Create an order preview
+router.use(requireAuth);
+
+router.get("/", listOrdersController);
 router.post("/", createOrderPreviewController);
-
-// Confirm and place an order
-router.post("/:id/confirm", confirmOrderController);
-
-// Get order details
 router.get("/:id", getOrderController);
-
-// Cancel an order before confirmation
+router.post("/:id/confirm", confirmOrderController);
 router.post("/:id/cancel", cancelOrderController);
+router.post("/:id/advance", advanceOrderStatusController);
 
 export default router;

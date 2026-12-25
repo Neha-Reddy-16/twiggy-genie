@@ -1,64 +1,109 @@
-
-import type { Request, Response } from "express";
-
+import type { Response } from "express";
+import { z } from "zod";
+import type { AuthenticatedRequest } from "../middleware/auth.middleware.js";
 import {
-  createOrderPreview,
-  confirmOrder,
-  getOrderById,
+  advanceOrderStatus,
   cancelOrder,
+  confirmOrder,
+  createOrderPreview,
+  getOrderForUser,
+  listOrdersForUser,
 } from "../services/order.service.js";
 
+const createOrderSchema = z.object({
+  cart_id: z.string().trim().min(1),
+  delivery_address: z.string().trim().min(1).optional(),
+  customer_latitude: z.coerce.number().min(-90).max(90).optional(),
+  customer_longitude: z.coerce.number().min(-180).max(180).optional(),
+});
+
+const confirmOrderSchema = z.object({
+  confirm_high_value: z.boolean().optional(),
+});
+
 export function createOrderPreviewController(
-  _req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const { cart_id } = _req.body;
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
 
-  if (typeof cart_id !== "string" || cart_id.trim().length === 0) {
+  const parsed = createOrderSchema.safeParse(req.body);
+  if (!parsed.success) {
     res.status(400).json({
       success: false,
+      code: "INVALID_ORDER_REQUEST",
       message: "A valid cart_id is required",
+      errors: parsed.error.issues,
     });
     return;
   }
 
-  const order = createOrderPreview(cart_id);
+  const coords =
+    parsed.data.customer_latitude !== undefined &&
+    parsed.data.customer_longitude !== undefined
+      ? {
+          latitude: parsed.data.customer_latitude,
+          longitude: parsed.data.customer_longitude,
+        }
+      : undefined;
 
-  if (!order) {
-    res.status(404).json({
+  const result = createOrderPreview(parsed.data.cart_id, req.user, {
+    delivery_address: parsed.data.delivery_address,
+    customer_coordinates: coords,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Cart not found or cart is empty",
+      code: result.code,
+      message: result.message,
+      ...(result.details !== undefined ? { details: result.details } : {}),
     });
     return;
   }
 
   res.status(201).json({
     success: true,
-    message: "Order preview created. Confirmation required before placement.",
-    data: order,
+    message: result.order.requires_high_value_confirmation
+      ? "Order preview created. Total exceeds ₹2000 — double confirmation required before placement."
+      : "Order preview created. Explicit user confirmation required before placement.",
+    data: result.order,
   });
 }
 
 export function confirmOrderController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const orderId = req.params.id;
-
-  if (typeof orderId !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid order ID",
-    });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
     return;
   }
 
-  const order = confirmOrder(orderId);
+  const orderId = req.params.id;
+  if (typeof orderId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid order ID" });
+    return;
+  }
 
-  if (!order) {
-    res.status(404).json({
+  const parsed = confirmOrderSchema.safeParse(req.body ?? {});
+  const confirmHighValue = parsed.success
+    ? parsed.data.confirm_high_value
+    : undefined;
+
+  const result = confirmOrder(orderId, req.user, {
+    confirm_high_value: confirmHighValue,
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Order not found or cannot be confirmed",
+      code: result.code,
+      message: result.message,
+      ...(result.details !== undefined ? { details: result.details } : {}),
     });
     return;
   }
@@ -66,60 +111,80 @@ export function confirmOrderController(
   res.status(200).json({
     success: true,
     message: "Order confirmed and placed successfully",
-    data: order,
+    data: result.order,
   });
 }
 
 export function getOrderController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const orderId = req.params.id;
-
-  if (typeof orderId !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid order ID",
-    });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
     return;
   }
 
-  const order = getOrderById(orderId);
+  const orderId = req.params.id;
+  if (typeof orderId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid order ID" });
+    return;
+  }
 
-  if (!order) {
-    res.status(404).json({
+  const result = getOrderForUser(orderId, req.user.id);
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Order not found",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
 
   res.status(200).json({
     success: true,
-    data: order,
+    data: result.order,
+  });
+}
+
+export function listOrdersController(
+  req: AuthenticatedRequest,
+  res: Response
+): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
+  const userOrders = listOrdersForUser(req.user.id);
+
+  res.status(200).json({
+    success: true,
+    count: userOrders.length,
+    data: userOrders,
   });
 }
 
 export function cancelOrderController(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): void {
-  const orderId = req.params.id;
-
-  if (typeof orderId !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid order ID",
-    });
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
     return;
   }
 
-  const order = cancelOrder(orderId);
+  const orderId = req.params.id;
+  if (typeof orderId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid order ID" });
+    return;
+  }
 
-  if (!order) {
-    res.status(404).json({
+  const result = cancelOrder(orderId, req.user.id);
+  if (!result.ok) {
+    res.status(result.status).json({
       success: false,
-      message: "Order not found or cannot be cancelled",
+      code: result.code,
+      message: result.message,
     });
     return;
   }
@@ -127,6 +192,38 @@ export function cancelOrderController(
   res.status(200).json({
     success: true,
     message: "Order cancelled successfully",
-    data: order,
+    data: result.order,
+  });
+}
+
+export function advanceOrderStatusController(
+  req: AuthenticatedRequest,
+  res: Response
+): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
+  const orderId = req.params.id;
+  if (typeof orderId !== "string") {
+    res.status(400).json({ success: false, message: "Invalid order ID" });
+    return;
+  }
+
+  const result = advanceOrderStatus(orderId, req.user.id);
+  if (!result.ok) {
+    res.status(result.status).json({
+      success: false,
+      code: result.code,
+      message: result.message,
+    });
+    return;
+  }
+
+  res.status(200).json({
+    success: true,
+    message: `Order status updated to '${result.order.status}'`,
+    data: result.order,
   });
 }
