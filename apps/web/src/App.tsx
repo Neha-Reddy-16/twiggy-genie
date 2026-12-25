@@ -533,7 +533,15 @@ export function App() {
           >
             <span className="status-dot" />
             {health
-              ? health.mode === "openai"
+              ? health.provider === "groq"
+                ? "Groq Live"
+                : health.provider === "gemini"
+                ? "Gemini Live"
+                : health.provider === "openrouter"
+                ? "OpenRouter Live"
+                : health.provider === "custom"
+                ? "LLM Live"
+                : health.mode === "openai"
                 ? "OpenAI Live"
                 : "MCP Direct Mode"
               : "Connecting…"}

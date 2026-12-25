@@ -111,7 +111,9 @@ export interface ChatMessage {
 
 export interface AgentHealth {
   success: boolean;
-  mode: "openai" | "mcp_direct";
+  mode: "openai" | "openai_compat" | "mcp_direct";
+  provider?: "gemini" | "groq" | "openrouter" | "custom" | "openai" | "mcp_direct";
+  model?: string | null;
   openai_configured: boolean;
   commerce_api_url: string;
   mcp_server_url: string;
