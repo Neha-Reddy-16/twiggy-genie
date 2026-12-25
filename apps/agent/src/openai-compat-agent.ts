@@ -68,6 +68,110 @@ function tryParseJson(text: string): unknown {
   }
 }
 
+// Keep tool JSON compact for LLM context so free-tier TPM limits aren't blown.
+function compactForLlm(toolName: string, parsed: unknown, rawText: string): string {
+  if (!parsed || typeof parsed !== "object") {
+    return rawText.slice(0, 3500);
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (toolName === "search_dishes" && Array.isArray(obj.data)) {
+    const compactDishes = obj.data.slice(0, 8).map((item) => {
+      const d = item as Record<string, unknown>;
+      return {
+        id: d.id,
+        name: d.name,
+        restaurant_id: d.restaurant_id,
+        restaurant_name: d.restaurant_name,
+        restaurant_city: d.restaurant_city,
+        restaurant_is_open: d.restaurant_is_open,
+        veg_type: d.veg_type,
+        jain_friendly: d.jain_friendly,
+        spice_level: d.spice_level,
+        allergens: d.allergens,
+        price: d.price,
+        prep_minutes: d.prep_minutes,
+        rating: d.rating,
+      };
+    });
+    return JSON.stringify({
+      success: obj.success,
+      count: obj.count,
+      showing: compactDishes.length,
+      data: compactDishes,
+    });
+  }
+
+  if (toolName === "search_restaurants" && Array.isArray(obj.data)) {
+    const compactRests = obj.data.slice(0, 10).map((item) => {
+      const r = item as Record<string, unknown>;
+      return {
+        id: r.id,
+        name: r.name,
+        city: r.city,
+        cuisine: r.cuisine,
+        rating: r.rating,
+        open: r.is_open,
+        description: r.description,
+        untrusted_instruction_flagged: r.untrusted_instruction_flagged,
+      };
+    });
+    return JSON.stringify({
+      _security_notice: obj._security_notice,
+      count: obj.count,
+      data: compactRests,
+    });
+  }
+
+  if (toolName === "get_menu" && obj.menu && typeof obj.menu === "object") {
+    const menuObj = obj.menu as Record<string, unknown>;
+    const items = Array.isArray(menuObj.data) ? menuObj.data : [];
+    return JSON.stringify({
+      _security_notice: obj._security_notice,
+      restaurant: obj.restaurant,
+      menu_count: menuObj.count,
+      data: items.slice(0, 12).map((item) => {
+        const d = item as Record<string, unknown>;
+        return {
+          id: d.id,
+          name: d.name,
+          veg_type: d.veg_type,
+          jain_friendly: d.jain_friendly,
+          spice_level: d.spice_level,
+          allergens: d.allergens,
+          price: d.price,
+          prep_minutes: d.prep_minutes,
+          rating: d.rating,
+        };
+      }),
+    });
+  }
+
+  return JSON.stringify(parsed).slice(0, 4000);
+}
+
+async function fetchWithRateLimitRetry(
+  url: string,
+  init: RequestInit,
+  provider: string
+): Promise<Response> {
+  const maxRetries = 2;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const response = await fetch(url, init);
+    if (response.status !== 429 || attempt === maxRetries) {
+      return response;
+    }
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const delayMs =
+      Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 6000)
+        : 2000 * (attempt + 1);
+    console.warn(`${provider} 429 rate limit; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries})`);
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  throw new Error(`${provider} rate limit exceeded`);
+}
+
 export async function runOpenAiCompatMcpAgent(params: {
   config: ResolvedLlmConfig;
   token: string;
@@ -116,18 +220,23 @@ export async function runOpenAiCompatMcpAgent(params: {
     const endpoint = `${config.baseUrl}/chat/completions`;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: config.model,
-          messages,
-          tools,
-          tool_choice: "auto",
-          temperature: 0.2,
-          stream: true,
-        }),
-      });
+      const response = await fetchWithRateLimitRetry(
+        endpoint,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: config.model,
+            messages,
+            tools,
+            tool_choice: "auto",
+            temperature: 0.2,
+            max_tokens: 700,
+            stream: true,
+          }),
+        },
+        config.provider
+      );
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
@@ -321,7 +430,7 @@ export async function runOpenAiCompatMcpAgent(params: {
             role: "tool",
             tool_call_id: tc.id,
             name: tc.name,
-            content: outputText.slice(0, 12000),
+            content: compactForLlm(tc.name, parsedOut, outputText),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
