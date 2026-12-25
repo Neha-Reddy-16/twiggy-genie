@@ -1,0 +1,64 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: node
+    plan: free
+    rootDir: apps/api
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: ORDER_SIM_STEP_MS
+        value: "15000"
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: web
+    name: twiggy-genie-mcp
+    runtime: node
+    plan: free
+    rootDir: mcp-server
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: COMMERCE_API_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: web
+    name: twiggy-genie-agent
+    runtime: node
+    plan: free
+    rootDir: apps/agent
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4.1-mini
+      - key: AGENT_MODE
+        value: auto
+      - key: COMMERCE_API_URL
+        sync: false
+      - key: MCP_SERVER_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+
+  - type: web
+    name: twiggy-genie-web
+    runtime: static
+    rootDir: apps/web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_AGENT_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
