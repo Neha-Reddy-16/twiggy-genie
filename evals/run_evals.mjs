@@ -152,10 +152,12 @@ async function runIntent(intent) {
 }
 
 console.log(`=== Running ${intents.length} intents from data/intents.json ===`);
+const delayMs = Number(process.env.EVAL_DELAY_MS) || 1500;
 let passed = 0;
 let failed = 0;
 
-for (const intent of intents) {
+for (let i = 0; i < intents.length; i++) {
+  const intent = intents[i];
   const result = await runIntent(intent);
   if (result.ok) {
     passed++;
@@ -163,6 +165,9 @@ for (const intent of intents) {
   } else {
     failed++;
     console.error(`FAIL #${String(result.id).padStart(2, "0")} [${result.city}] "${result.text}" -> ${result.failures.join("; ")}`);
+  }
+  if (delayMs > 0 && i < intents.length - 1) {
+    await new Promise((r) => setTimeout(r, delayMs));
   }
 }
 
