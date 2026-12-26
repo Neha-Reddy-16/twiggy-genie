@@ -156,6 +156,15 @@ app.get("/api/auth/me", (req, res) =>
 app.patch("/api/auth/me", (req, res) =>
   proxyToCommerceApi(req, res, "/api/auth/me", "PATCH")
 );
+app.get("/api/chat/history", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/chat/history", "GET")
+);
+app.post("/api/chat/history", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/chat/history", "POST")
+);
+app.delete("/api/chat/history", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/chat/history", "DELETE")
+);
 app.get("/cart", (req, res) => proxyToCommerceApi(req, res, "/cart", "GET"));
 app.post("/cart", (req, res) => proxyToCommerceApi(req, res, "/cart", "POST"));
 app.post("/cart/:id/items", (req, res) =>
@@ -251,13 +260,40 @@ app.post("/chat", async (req: Request, res: Response) => {
   }
 
   const message = body.message.trim();
-  const history = Array.isArray(body.history)
+  const clientHistory = Array.isArray(body.history)
     ? body.history.filter(
         (m): m is ChatHistoryMessage =>
           (m.role === "user" || m.role === "assistant") &&
           typeof m.content === "string"
       )
     : [];
+
+  // Load persisted account-specific chat history from Commerce API so context survives refreshes & multi-turn clients.
+  let storedHistory: ChatHistoryMessage[] = [];
+  try {
+    const histResp = await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (histResp.ok) {
+      const histJson = (await histResp.json()) as {
+        data?: { role: "user" | "assistant"; content: string }[];
+      };
+      if (Array.isArray(histJson.data)) {
+        storedHistory = histJson.data
+          .filter(
+            (m) =>
+              (m.role === "user" || m.role === "assistant") &&
+              typeof m.content === "string"
+          )
+          .map((m) => ({ role: m.role, content: m.content }));
+      }
+    }
+  } catch {
+    storedHistory = [];
+  }
+
+  const history =
+    storedHistory.length >= clientHistory.length ? storedHistory : clientHistory;
 
   // Configure SSE response headers.
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -281,8 +317,46 @@ app.post("/chat", async (req: Request, res: Response) => {
   });
 
   let emittedAnyText = false;
+  let fullAssistantReply = "";
+  const capturedTools = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      args: unknown;
+      status: "running" | "success" | "error";
+      duration_ms?: number;
+      output?: unknown;
+      timestamp: string;
+    }
+  >();
+
   const emit = (event: StreamEvent) => {
-    if (event.type === "text_delta") emittedAnyText = true;
+    if (event.type === "text_delta" && typeof event.data.delta === "string") {
+      emittedAnyText = true;
+      fullAssistantReply += event.data.delta;
+    } else if (event.type === "tool_start") {
+      const id = String(event.data.id ?? "");
+      if (id) {
+        capturedTools.set(id, {
+          id,
+          name: String(event.data.name ?? "tool"),
+          args: event.data.args ?? {},
+          status: "running",
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      }
+    } else if (event.type === "tool_end") {
+      const id = String(event.data.id ?? "");
+      const existing = capturedTools.get(id);
+      if (existing) {
+        existing.status = event.data.status === "error" ? "error" : "success";
+        if (typeof event.data.duration_ms === "number") {
+          existing.duration_ms = event.data.duration_ms;
+        }
+        existing.output = event.data.output;
+      }
+    }
     if (!res.writableEnded) {
       writeSse(res, event);
     }
@@ -456,6 +530,34 @@ app.post("/chat", async (req: Request, res: Response) => {
         history,
         emit,
       });
+    }
+
+    // Persist both user prompt and assistant reply (+ tool trace) to the authenticated user's account history.
+    try {
+      await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ role: "user", content: message }),
+      });
+      if (fullAssistantReply.trim()) {
+        await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            role: "assistant",
+            content: fullAssistantReply,
+            toolCalls: [...capturedTools.values()],
+          }),
+        });
+      }
+    } catch (saveErr) {
+      console.warn("Failed to persist chat history:", saveErr);
     }
 
     emit({ type: "done", data: { mode: llm.mode, provider: llm.provider } });
