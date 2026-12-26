@@ -7,6 +7,7 @@ import cartRoutes from "./routes/cart.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import etaRoutes from "./routes/eta.routes.js";
 import evalRoutes from "./routes/eval.routes.js";
+import authRoutes from "./routes/auth.routes.js";
 import { getAllRestaurants } from "./services/restaurant.service.js";
 import { getAllDishes } from "./services/dish.service.js";
 
@@ -44,6 +45,7 @@ app.use("/cart", cartRoutes);
 app.use("/orders", orderRoutes);
 app.use("/eta", etaRoutes);
 app.use("/api/eval", evalRoutes);
+app.use("/api/auth", authRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({
