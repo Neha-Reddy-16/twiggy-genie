@@ -5,6 +5,12 @@ import {
   normalizeAllergens,
   type CityCoordinates,
 } from "../config/constants.js";
+import {
+  persistToken,
+  persistUser,
+  type PersistedTokenDoc,
+  type PersistedUserDoc,
+} from "../config/persistence.js";
 
 export type UserDiet = "veg" | "jain" | "eggetarian" | "nonveg";
 
@@ -30,6 +36,45 @@ const users = new Map<string, UserProfile>();
 const tokens = new Map<string, string>();
 const emailToUserId = new Map<string, string>();
 const passwordHashes = new Map<string, string>();
+
+function saveUserDoc(user: UserProfile): void {
+  persistUser({
+    ...user,
+    passwordHash: passwordHashes.get(user.id),
+  });
+}
+
+export function hydrateUsers(
+  persistedUsers: PersistedUserDoc[],
+  persistedTokens: PersistedTokenDoc[]
+): void {
+  for (const doc of persistedUsers) {
+    const profile: UserProfile = {
+      id: doc.id,
+      name: doc.name,
+      email: doc.email,
+      address: doc.address,
+      diet: doc.diet,
+      allergens: Array.isArray(doc.allergens) ? doc.allergens : [],
+      city: doc.city,
+      budget: doc.budget,
+      coordinates: doc.coordinates,
+      created_at: doc.created_at,
+    };
+    users.set(profile.id, profile);
+    if (profile.email) {
+      emailToUserId.set(profile.email.toLowerCase(), profile.id);
+    }
+    if (doc.passwordHash) {
+      passwordHashes.set(profile.id, doc.passwordHash);
+    }
+  }
+  for (const tok of persistedTokens) {
+    if (users.has(tok.user_id)) {
+      tokens.set(tok.token, tok.user_id);
+    }
+  }
+}
 
 export function createEvaluationUser(input: {
   name?: string | undefined;
@@ -63,6 +108,8 @@ export function createEvaluationUser(input: {
 
   users.set(user.id, user);
   tokens.set(token, user.id);
+  saveUserDoc(user);
+  persistToken({ token, user_id: user.id });
 
   return {
     token,
@@ -108,6 +155,7 @@ export async function signupUser(input: {
 
   emailToUserId.set(normalizedEmail, auth.profile.id);
   passwordHashes.set(auth.profile.id, hash);
+  saveUserDoc(auth.profile);
 
   return { ok: true, auth };
 }
@@ -153,6 +201,7 @@ export async function loginUser(
 
   const token = randomBytes(32).toString("hex");
   tokens.set(token, user.id);
+  persistToken({ token, user_id: user.id });
 
   return {
     ok: true,
@@ -219,5 +268,6 @@ export function updateUserProfile(
     user.coordinates = updates.coordinates;
   }
 
+  saveUserDoc(user);
   return user;
 }

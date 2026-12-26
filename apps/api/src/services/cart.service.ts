@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { persistCart, type PersistedCartDoc } from "../config/persistence.js";
 import { checkDishSafety, getDishById } from "./dish.service.js";
 import { getRestaurantById } from "./restaurant.service.js";
 import type { UserProfile } from "./user.service.js";
@@ -46,6 +47,35 @@ export type CartOperationResult =
 const carts = new Map<string, Cart>();
 const activeCartByUser = new Map<string, string>();
 
+function saveCartDoc(cart: Cart): void {
+  persistCart({
+    ...cart,
+    is_active: activeCartByUser.get(cart.user_id) === cart.id,
+  });
+}
+
+export function hydrateCarts(persistedCarts: PersistedCartDoc[]): void {
+  for (const doc of persistedCarts) {
+    const cart: Cart = {
+      id: doc.id,
+      user_id: doc.user_id,
+      restaurant_id: doc.restaurant_id ?? null,
+      restaurant_name: doc.restaurant_name ?? null,
+      items: Array.isArray(doc.items) ? (doc.items as CartItem[]) : [],
+      item_count: doc.item_count ?? 0,
+      subtotal: doc.subtotal ?? 0,
+      delivery_fee: doc.delivery_fee ?? 0,
+      total: doc.total ?? 0,
+      created_at: doc.created_at,
+      updated_at: doc.updated_at,
+    };
+    carts.set(cart.id, cart);
+    if (doc.is_active) {
+      activeCartByUser.set(cart.user_id, cart.id);
+    }
+  }
+}
+
 function recalculateCart(cart: Cart): void {
   cart.item_count = cart.items.reduce((sum, item) => sum + item.quantity, 0);
   cart.subtotal = Number(
@@ -67,9 +97,11 @@ function recalculateCart(cart: Cart): void {
   }
 
   cart.updated_at = new Date().toISOString();
+  saveCartDoc(cart);
 }
 
 export function createCart(userId: string): Cart {
+  const prevId = activeCartByUser.get(userId);
   const now = new Date().toISOString();
 
   const cart: Cart = {
@@ -88,6 +120,12 @@ export function createCart(userId: string): Cart {
 
   carts.set(cart.id, cart);
   activeCartByUser.set(userId, cart.id);
+
+  if (prevId) {
+    const prev = carts.get(prevId);
+    if (prev) saveCartDoc(prev);
+  }
+  saveCartDoc(cart);
 
   return cart;
 }
@@ -231,8 +269,8 @@ export function addItemToCart(
     });
   }
 
-  recalculateCart(cart);
   activeCartByUser.set(user.id, cart.id);
+  recalculateCart(cart);
 
   return { ok: true, cart };
 }

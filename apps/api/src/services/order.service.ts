@@ -1,4 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import {
+  deletePersistedOrder,
+  persistOrder,
+  type PersistedOrderDoc,
+} from "../config/persistence.js";
 import { clearCart, DELIVERY_FEE, getCartForUser } from "./cart.service.js";
 import { checkDishSafety, getDishById } from "./dish.service.js";
 import { calculateETA, type Coordinates } from "./eta.service.js";
@@ -110,6 +115,20 @@ export type OrderOperationResult =
 const orders = new Map<string, Order>();
 const confirmationToOrderId = new Map<string, string>();
 
+function saveOrderDoc(order: Order): void {
+  persistOrder({ ...order } as unknown as PersistedOrderDoc);
+}
+
+export function hydrateOrders(persistedOrders: PersistedOrderDoc[]): void {
+  for (const doc of persistedOrders) {
+    const order = doc as unknown as Order;
+    orders.set(order.id, order);
+    if (order.confirmation_id) {
+      confirmationToOrderId.set(order.confirmation_id, order.id);
+    }
+  }
+}
+
 // Clean up superseded/stale pending previews for the same user + cart so the Orders tab
 // never shows duplicate "Preview" entries alongside a placed order.
 function removePendingPreviewsForCart(
@@ -126,6 +145,7 @@ function removePendingPreviewsForCart(
     ) {
       confirmationToOrderId.delete(existing.confirmation_id);
       orders.delete(id);
+      deletePersistedOrder(id);
     }
   }
 }
@@ -182,6 +202,7 @@ function applySimulatedStatus(order: Order): Order {
       });
       order.updated_at = stepTime;
     }
+    saveOrderDoc(order);
   }
 
   return order;
@@ -355,6 +376,7 @@ export function createOrderPreview(
 
   orders.set(order.id, order);
   confirmationToOrderId.set(confirmationId, order.id);
+  saveOrderDoc(order);
 
   return { ok: true, order };
 }
@@ -426,6 +448,7 @@ function finalizePlacement(
   // Remove any leftover stale pending previews for the same cart, then clear the cart.
   removePendingPreviewsForCart(user.id, order.cart_id, order.id);
   clearCart(order.cart_id, user.id);
+  saveOrderDoc(order);
 
   return { ok: true, order: applySimulatedStatus(order) };
 }
@@ -555,6 +578,7 @@ export function cancelOrder(
     timestamp: now,
     note: STATUS_NOTES.CANCELLED,
   });
+  saveOrderDoc(order);
 
   return { ok: true, order };
 }
@@ -603,6 +627,7 @@ export function advanceOrderStatus(
     timestamp: now,
     note: STATUS_NOTES[nextStatus],
   });
+  saveOrderDoc(order);
 
   return { ok: true, order };
 }

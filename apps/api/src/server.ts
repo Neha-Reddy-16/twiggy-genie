@@ -11,6 +11,15 @@ import authRoutes from "./routes/auth.routes.js";
 import chatRoutes from "./routes/chat.routes.js";
 import { getAllRestaurants } from "./services/restaurant.service.js";
 import { getAllDishes } from "./services/dish.service.js";
+import {
+  getPersistenceBackend,
+  initPersistence,
+  loadAllPersistedData,
+} from "./config/persistence.js";
+import { hydrateUsers } from "./services/user.service.js";
+import { hydrateCarts } from "./services/cart.service.js";
+import { hydrateOrders } from "./services/order.service.js";
+import { hydrateChatHistories } from "./services/chat.service.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || process.env.API_PORT) || 3000;
@@ -33,6 +42,7 @@ app.get("/health", (_req, res) => {
     success: true,
     service: "twiggy-genie-api",
     message: "Twiggy Genie API is running",
+    persistence: getPersistenceBackend(),
     dataset: {
       restaurants: getAllRestaurants().length,
       dishes: getAllDishes().length,
@@ -66,9 +76,23 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Twiggy Genie API running on port ${PORT}`);
-  console.log(
-    `Loaded ${getAllRestaurants().length} restaurants and ${getAllDishes().length} dishes`
-  );
-});
+async function startServer(): Promise<void> {
+  await initPersistence();
+  const data = await loadAllPersistedData();
+  hydrateUsers(data.users, data.tokens);
+  hydrateCarts(data.carts);
+  hydrateOrders(data.orders);
+  hydrateChatHistories(data.chatMessages);
+
+  app.listen(PORT, () => {
+    console.log(`Twiggy Genie API running on port ${PORT}`);
+    console.log(
+      `Loaded ${getAllRestaurants().length} restaurants and ${getAllDishes().length} dishes`
+    );
+    console.log(
+      `Persistence backend: ${getPersistenceBackend()} (${data.users.length} users, ${data.carts.length} carts, ${data.orders.length} orders, ${data.chatMessages.length} chat msgs)`
+    );
+  });
+}
+
+void startServer();

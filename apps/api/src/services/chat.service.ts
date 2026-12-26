@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  deletePersistedChatForUser,
+  persistChatMessage,
+  type PersistedChatDoc,
+} from "../config/persistence.js";
 
 export interface StoredToolCall {
   id: string;
@@ -21,6 +26,25 @@ export interface StoredChatMessage {
 // Per-user chat history strictly keyed by user.id
 const chatHistories = new Map<string, StoredChatMessage[]>();
 const MAX_MESSAGES_PER_USER = 100;
+
+export function hydrateChatHistories(persistedMessages: PersistedChatDoc[]): void {
+  for (const doc of persistedMessages) {
+    const existing = chatHistories.get(doc.user_id) ?? [];
+    existing.push({
+      id: doc.id,
+      role: doc.role,
+      content: doc.content,
+      toolCalls: Array.isArray(doc.toolCalls)
+        ? (doc.toolCalls as StoredToolCall[])
+        : [],
+      created_at: doc.created_at,
+    });
+    if (existing.length > MAX_MESSAGES_PER_USER) {
+      existing.splice(0, existing.length - MAX_MESSAGES_PER_USER);
+    }
+    chatHistories.set(doc.user_id, existing);
+  }
+}
 
 export function getChatHistory(userId: string): StoredChatMessage[] {
   return chatHistories.get(userId) ?? [];
@@ -49,9 +73,16 @@ export function appendChatMessage(
     existing.splice(0, existing.length - MAX_MESSAGES_PER_USER);
   }
   chatHistories.set(userId, existing);
+
+  persistChatMessage({
+    ...msg,
+    user_id: userId,
+  });
+
   return msg;
 }
 
 export function clearChatHistory(userId: string): void {
   chatHistories.set(userId, []);
+  deletePersistedChatForUser(userId);
 }
