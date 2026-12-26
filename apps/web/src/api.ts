@@ -42,6 +42,7 @@ export function fetchHealth(): Promise<AgentHealth> {
 
 export function createUserToken(profile: {
   name?: string;
+  address?: string;
   diet: UserDiet;
   allergens: string[];
   city: string;
@@ -50,6 +51,32 @@ export function createUserToken(profile: {
   return apiJson("/api/eval/token", {
     method: "POST",
     body: JSON.stringify(profile),
+  });
+}
+
+export function signupAccount(payload: {
+  email: string;
+  password: string;
+  name?: string;
+  address?: string;
+  diet: UserDiet;
+  allergens: string[];
+  city: string;
+  budget?: number;
+}): Promise<{ success: boolean; token: string; user: UserProfile }> {
+  return apiJson("/api/auth/signup", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<{ success: boolean; token: string; user: UserProfile }> {
+  return apiJson("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
@@ -121,14 +148,17 @@ export function createOrderPreview(
 
 export function confirmUserOrder(
   token: string,
-  orderId: string,
+  confirmationId: string,
   confirmHighValue = false
 ): Promise<{ success: boolean; data: Order; message: string }> {
   return apiJson(
-    `/orders/${encodeURIComponent(orderId)}/confirm`,
+    "/orders/place",
     {
       method: "POST",
-      body: JSON.stringify({ confirm_high_value: confirmHighValue }),
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        confirm_high_value: confirmHighValue,
+      }),
     },
     token
   );

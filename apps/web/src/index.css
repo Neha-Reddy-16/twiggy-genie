@@ -941,6 +941,7 @@ textarea {
 }
 
 .order-status--placed,
+.order-status--accepted,
 .order-status--confirmed,
 .order-status--preparing,
 .order-status--out_for_delivery {

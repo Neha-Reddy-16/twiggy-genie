@@ -11,7 +11,9 @@ import {
   fetchCartEta,
   fetchHealth,
   fetchOrders,
+  loginAccount,
   removeCartItem,
+  signupAccount,
   streamChat,
   updateCartItemQty,
 } from "./api";
@@ -58,21 +60,21 @@ const QUICK_PROMPTS = [
 ];
 
 const ORDER_STAGES: OrderStatus[] = [
-  "placed",
-  "confirmed",
-  "preparing",
-  "out_for_delivery",
-  "delivered",
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
 ];
 
 const STAGE_LABELS: Record<OrderStatus, string> = {
-  pending_confirmation: "Preview",
-  placed: "Placed",
-  confirmed: "Confirmed",
-  preparing: "Preparing",
-  out_for_delivery: "On the way",
-  delivered: "Delivered",
-  cancelled: "Cancelled",
+  PENDING_CONFIRMATION: "Preview",
+  PLACED: "Placed",
+  ACCEPTED: "Accepted",
+  PREPARING: "Preparing",
+  OUT_FOR_DELIVERY: "On the way",
+  DELIVERED: "Delivered",
+  CANCELLED: "Cancelled",
 };
 
 const PRESET_PROFILES: {
@@ -158,6 +160,11 @@ export function App() {
   const [actionLoading, setActionLoading] = useState(false);
 
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [authMode, setAuthMode] = useState<"profile" | "signup" | "login">("profile");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [draftAddress, setDraftAddress] = useState("Bengaluru (default address)");
+  const [modalError, setModalError] = useState("");
   const [draftDiet, setDraftDiet] = useState<UserDiet>("veg");
   const [draftAllergens, setDraftAllergens] = useState<string[]>(["peanut"]);
   const [draftCity, setDraftCity] = useState("Bengaluru");
@@ -237,7 +244,7 @@ export function App() {
   useEffect(() => {
     if (!token) return;
     const hasActive = orders.some((o) =>
-      ["placed", "confirmed", "preparing", "out_for_delivery"].includes(o.status)
+      ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"].includes(o.status)
     );
     if (!hasActive) return;
 
@@ -446,7 +453,7 @@ export function App() {
     setPanelError("");
     setActionLoading(true);
     try {
-      await confirmUserOrder(token, order.id, hvAck);
+      await confirmUserOrder(token, order.confirmation_id, hvAck);
       setPreviewOrder(null);
       setHighValueAck(false);
       setRightTab("orders");
@@ -455,6 +462,52 @@ export function App() {
       setPanelError(err instanceof Error ? err.message : "Order confirmation failed");
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  const handleAuthSubmit = async () => {
+    setModalError("");
+    try {
+      if (authMode === "signup") {
+        const res = await signupAccount({
+          email: authEmail,
+          password: authPassword,
+          address: draftAddress,
+          diet: draftDiet,
+          allergens: draftAllergens,
+          city: draftCity,
+          budget: Number(draftBudget) || undefined,
+        });
+        setToken(res.token);
+        setUser(res.user);
+        setMessages([]);
+        setToolHistory([]);
+        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+        setShowProfileModal(false);
+      } else if (authMode === "login") {
+        const res = await loginAccount({ email: authEmail, password: authPassword });
+        setToken(res.token);
+        setUser(res.user);
+        setDraftDiet(res.user.diet);
+        setDraftAllergens(res.user.allergens);
+        setDraftCity(res.user.city);
+        setDraftAddress(res.user.address || `${res.user.city} (default address)`);
+        setDraftBudget(res.user.budget ? String(res.user.budget) : "");
+        setMessages([]);
+        setToolHistory([]);
+        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+        setShowProfileModal(false);
+      } else {
+        await initSession({
+          diet: draftDiet,
+          allergens: draftAllergens,
+          city: draftCity,
+          budget: Number(draftBudget) || undefined,
+        });
+        setShowProfileModal(false);
+      }
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : "Authentication failed");
     }
   };
 
@@ -885,12 +938,19 @@ export function App() {
                           Explicit Confirmation Required
                         </div>
                         <p className="preview-confirm-text">
-                          Preview <code>{previewOrder.id.slice(0, 8)}…</code> from{" "}
-                          <strong>{previewOrder.restaurant_name}</strong> ·{" "}
+                          Confirmation ID <code>{previewOrder.confirmation_id}</code>{" "}
+                          from <strong>{previewOrder.restaurant_name}</strong> ·{" "}
                           <strong>₹{previewOrder.total}</strong>
                           {previewOrder.eta_minutes
                             ? ` · ~${previewOrder.eta_minutes} min`
                             : ""}
+                          <br />
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                            Expires:{" "}
+                            {new Date(
+                              previewOrder.confirmation_expires_at
+                            ).toLocaleTimeString()}
+                          </span>
                         </p>
                         {previewOrder.requires_high_value_confirmation && (
                           <label className="high-value-check">
@@ -951,7 +1011,7 @@ export function App() {
                   orders.map((order) => {
                     const stageIndex = ORDER_STAGES.indexOf(order.status);
                     const isActive =
-                      stageIndex >= 0 && order.status !== "delivered";
+                      stageIndex >= 0 && order.status !== "DELIVERED";
                     return (
                       <div key={order.id} className="order-card">
                         <div className="order-card__head">
@@ -965,14 +1025,14 @@ export function App() {
                             </div>
                           </div>
                           <span
-                            className={`order-status order-status--${order.status}`}
+                            className={`order-status order-status--${order.status.toLowerCase()}`}
                           >
                             {STAGE_LABELS[order.status]}
                           </span>
                         </div>
 
-                        {order.status !== "cancelled" &&
-                          order.status !== "pending_confirmation" && (
+                        {order.status !== "CANCELLED" &&
+                          order.status !== "PENDING_CONFIRMATION" && (
                             <div className="stepper">
                               {ORDER_STAGES.map((stage, idx) => (
                                 <div
@@ -997,7 +1057,7 @@ export function App() {
                         </div>
 
                         <div className="order-actions">
-                          {order.status === "pending_confirmation" && (
+                          {order.status === "PENDING_CONFIRMATION" && (
                             <button
                               type="button"
                               className="btn btn--sm btn--primary"
@@ -1019,7 +1079,7 @@ export function App() {
                               Advance Stage
                             </button>
                           )}
-                          {["pending_confirmation", "placed", "confirmed"].includes(
+                          {["PENDING_CONFIRMATION", "PLACED", "ACCEPTED"].includes(
                             order.status
                           ) && (
                             <button
@@ -1116,28 +1176,103 @@ export function App() {
             </div>
 
             <div className="modal__section">
-              <div className="field-label">Quick Eval Presets</div>
-              <div className="preset-grid">
-                {PRESET_PROFILES.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    className="preset-btn"
-                    onClick={() => {
-                      void initSession({
-                        diet: preset.diet,
-                        allergens: preset.allergens,
-                        city: preset.city,
-                        budget: preset.budget,
-                      });
-                      setShowProfileModal(false);
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+              <div className="tabs" style={{ marginBottom: 12 }}>
+                <button
+                  type="button"
+                  className={`tab ${authMode === "profile" ? "tab--active" : ""}`}
+                  onClick={() => {
+                    setAuthMode("profile");
+                    setModalError("");
+                  }}
+                >
+                  Quick Profile
+                </button>
+                <button
+                  type="button"
+                  className={`tab ${authMode === "signup" ? "tab--active" : ""}`}
+                  onClick={() => {
+                    setAuthMode("signup");
+                    setModalError("");
+                  }}
+                >
+                  Sign Up
+                </button>
+                <button
+                  type="button"
+                  className={`tab ${authMode === "login" ? "tab--active" : ""}`}
+                  onClick={() => {
+                    setAuthMode("login");
+                    setModalError("");
+                  }}
+                >
+                  Log In
+                </button>
               </div>
+              {modalError && <div className="panel-error" style={{ margin: "0 0 10px" }}>{modalError}</div>}
             </div>
+
+            {authMode !== "profile" && (
+              <div className="modal__grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                <label className="field">
+                  <span className="field-label">Email</span>
+                  <input
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@example.com"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Password</span>
+                  <input
+                    type="password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Min 6 chars"
+                  />
+                </label>
+              </div>
+            )}
+
+            {authMode !== "login" && (
+              <>
+                <div className="modal__section">
+                  <label className="field">
+                    <span className="field-label">Delivery Address</span>
+                    <input
+                      type="text"
+                      value={draftAddress}
+                      onChange={(e) => setDraftAddress(e.target.value)}
+                      placeholder="12th Main, Indiranagar, Bengaluru"
+                    />
+                  </label>
+                </div>
+
+                {authMode === "profile" && (
+                  <div className="modal__section">
+                    <div className="field-label">Quick Eval Presets</div>
+                    <div className="preset-grid">
+                      {PRESET_PROFILES.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className="preset-btn"
+                          onClick={() => {
+                            void initSession({
+                              diet: preset.diet,
+                              allergens: preset.allergens,
+                              city: preset.city,
+                              budget: preset.budget,
+                            });
+                            setShowProfileModal(false);
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
             <div className="modal__grid">
               <label className="field">
@@ -1178,24 +1313,28 @@ export function App() {
                 />
               </label>
             </div>
+            </>
+            )}
 
-            <div className="modal__section">
-              <div className="field-label">Allergens (strictly excluded)</div>
-              <div className="allergen-pills">
-                {ALLERGENS.map((a) => (
-                  <button
-                    key={a}
-                    type="button"
-                    className={`allergen-pill ${
-                      draftAllergens.includes(a) ? "allergen-pill--active" : ""
-                    }`}
-                    onClick={() => toggleDraftAllergen(a)}
-                  >
-                    {a}
-                  </button>
-                ))}
+            {authMode !== "login" && (
+              <div className="modal__section">
+                <div className="field-label">Allergens (strictly excluded)</div>
+                <div className="allergen-pills">
+                  {ALLERGENS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      className={`allergen-pill ${
+                        draftAllergens.includes(a) ? "allergen-pill--active" : ""
+                      }`}
+                      onClick={() => toggleDraftAllergen(a)}
+                    >
+                      {a}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             {token && (
               <div className="modal__section">
@@ -1224,17 +1363,13 @@ export function App() {
               <button
                 type="button"
                 className="btn btn--primary"
-                onClick={() => {
-                  void initSession({
-                    diet: draftDiet,
-                    allergens: draftAllergens,
-                    city: draftCity,
-                    budget: Number(draftBudget) || undefined,
-                  });
-                  setShowProfileModal(false);
-                }}
+                onClick={() => void handleAuthSubmit()}
               >
-                Start Session with Profile
+                {authMode === "signup"
+                  ? "Create Account"
+                  : authMode === "login"
+                  ? "Log In"
+                  : "Start Session with Profile"}
               </button>
             </div>
           </div>

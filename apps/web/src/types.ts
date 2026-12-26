@@ -3,6 +3,8 @@ export type UserDiet = "veg" | "jain" | "eggetarian" | "nonveg";
 export interface UserProfile {
   id: string;
   name?: string;
+  email?: string;
+  address?: string;
   diet: UserDiet;
   allergens: string[];
   city: string;
@@ -50,18 +52,21 @@ export interface EtaResult {
 }
 
 export type OrderStatus =
-  | "pending_confirmation"
-  | "placed"
-  | "confirmed"
-  | "preparing"
-  | "out_for_delivery"
-  | "delivered"
-  | "cancelled";
+  | "PENDING_CONFIRMATION"
+  | "PLACED"
+  | "ACCEPTED"
+  | "PREPARING"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED";
 
 export interface Order {
   id: string;
   user_id: string;
   cart_id: string;
+  confirmation_id: string;
+  confirmation_expires_at: string;
+  confirmation_used: boolean;
   restaurant_id: string;
   restaurant_name: string;
   items: {
