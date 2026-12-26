@@ -7,11 +7,16 @@ import type { UserProfile } from "./user.service.js";
 
 export const HIGH_VALUE_ORDER_THRESHOLD = 2000;
 
-// Default 15 seconds per simulated delivery stage so live demos progress quickly.
-const SIM_STEP_MS = Math.max(
-  1000,
-  Number(process.env.ORDER_SIM_STEP_MS) || 15_000
-);
+// Optional fixed interval override (e.g. for fast automated demos/tests).
+// When unset, order stages advance proportionally across the order's actual ETA!
+const EXPLICIT_SIM_STEP_MS = process.env.ORDER_SIM_STEP_MS
+  ? Math.max(1000, Number(process.env.ORDER_SIM_STEP_MS))
+  : null;
+
+// Realistic weighted progress milestones as fractions of total ETA:
+// PLACED (0%) -> ACCEPTED (5%) -> PREPARING (15%) -> OUT_FOR_DELIVERY (60%) -> DELIVERED (100%)
+const STAGE_ETA_FRACTIONS = [0, 0.05, 0.15, 0.6, 1.0];
+const DEFAULT_ETA_MINUTES = 30;
 
 // Preview confirmation_id expires after 10 minutes (configurable for tests).
 export const CONFIRMATION_TTL_MS = Math.max(
@@ -116,10 +121,25 @@ function applySimulatedStatus(order: Order): Order {
   }
 
   const placedMs = new Date(order.placed_at).getTime();
-  const elapsedSteps = Math.floor((Date.now() - placedMs) / SIM_STEP_MS);
+  const elapsedMs = Math.max(0, Date.now() - placedMs);
+  const totalEtaMs =
+    Math.max(1, order.eta_minutes ?? DEFAULT_ETA_MINUTES) * 60 * 1000;
+
+  let timeStageIndex = 0;
+  if (EXPLICIT_SIM_STEP_MS !== null) {
+    timeStageIndex = Math.floor(elapsedMs / EXPLICIT_SIM_STEP_MS);
+  } else {
+    for (let i = 1; i < STAGE_ETA_FRACTIONS.length; i++) {
+      const fraction = STAGE_ETA_FRACTIONS[i] ?? 1;
+      if (elapsedMs >= totalEtaMs * fraction) {
+        timeStageIndex = i;
+      }
+    }
+  }
+
   const targetIndex = Math.min(
     SIMULATOR_SEQUENCE.length - 1,
-    Math.max(0, elapsedSteps + order.manual_stage_offset)
+    Math.max(0, timeStageIndex + order.manual_stage_offset)
   );
 
   const currentIndex = SIMULATOR_SEQUENCE.indexOf(order.status);
@@ -127,11 +147,12 @@ function applySimulatedStatus(order: Order): Order {
     for (let i = currentIndex + 1; i <= targetIndex; i++) {
       const nextStatus = SIMULATOR_SEQUENCE[i];
       if (!nextStatus) continue;
+      const stageOffsetMs =
+        EXPLICIT_SIM_STEP_MS !== null
+          ? Math.max(0, i - order.manual_stage_offset) * EXPLICIT_SIM_STEP_MS
+          : totalEtaMs * (STAGE_ETA_FRACTIONS[Math.max(0, i - order.manual_stage_offset)] ?? 1);
       const stepTime = new Date(
-        Math.min(
-          Date.now(),
-          placedMs + Math.max(0, i - order.manual_stage_offset) * SIM_STEP_MS
-        )
+        Math.min(Date.now(), placedMs + stageOffsetMs)
       ).toISOString();
       order.status = nextStatus;
       order.status_history.push({

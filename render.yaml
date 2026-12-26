@@ -8,8 +8,6 @@ services:
     startCommand: npm start
     healthCheckPath: /health
     envVars:
-      - key: ORDER_SIM_STEP_MS
-        value: "15000"
       - key: CORS_ORIGIN
         sync: false
 
