@@ -492,8 +492,30 @@ function createMcpServer(userToken: string) {
   );
 
   server.tool(
+    "view_cart",
+    "View the authenticated user's cart with items, subtotal, ₹30 delivery fee, and total. Uses active cart if cart_id is omitted.",
+    {
+      cart_id: z.string().min(1).optional(),
+    },
+    async ({ cart_id }) => {
+      try {
+        const targetId = await resolveCartId(cart_id, userToken);
+        const result = await apiRequest<unknown>(
+          `/cart/${encodeURIComponent(targetId)}`,
+          "GET",
+          undefined,
+          userToken
+        );
+        return toJsonResult(result);
+      } catch (error) {
+        return toErrorResult(error, "Failed to retrieve cart.");
+      }
+    }
+  );
+
+  server.tool(
     "get_cart",
-    "Retrieve the user's cart with items, subtotal, delivery fee, and total. If cart_id is omitted, returns the user's active cart.",
+    "Alias of view_cart: retrieve the user's cart with items, subtotal, delivery fee, and total.",
     {
       cart_id: z.string().min(1).optional(),
     },
@@ -633,8 +655,97 @@ function createMcpServer(userToken: string) {
   );
 
   server.tool(
+    "preview_order",
+    "Create an order preview from the cart and return an expiring, single-use confirmation_id (DOES NOT place the order). Always show this preview to the user and wait for explicit approval before calling place_order. Orders above ₹2000 require double confirmation.",
+    {
+      cart_id: z.string().min(1).optional(),
+      delivery_address: z.string().optional(),
+      customer_latitude: z.number().min(-90).max(90).optional(),
+      customer_longitude: z.number().min(-180).max(180).optional(),
+    },
+    async ({ cart_id, delivery_address, customer_latitude, customer_longitude }) => {
+      try {
+        const targetId = await resolveCartId(cart_id, userToken);
+        const result = await apiRequest<{
+          success: boolean;
+          message: string;
+          data: {
+            id: string;
+            confirmation_id: string;
+            confirmation_expires_at: string;
+            [key: string]: unknown;
+          };
+        }>(
+          "/orders",
+          "POST",
+          {
+            cart_id: targetId,
+            ...(delivery_address ? { delivery_address } : {}),
+            ...(customer_latitude !== undefined ? { customer_latitude } : {}),
+            ...(customer_longitude !== undefined ? { customer_longitude } : {}),
+          },
+          userToken
+        );
+        return toJsonResult({
+          ...result,
+          confirmation_id: result.data.confirmation_id,
+          confirmation_expires_at: result.data.confirmation_expires_at,
+        });
+      } catch (error) {
+        return toErrorResult(error, "Failed to create order preview.");
+      }
+    }
+  );
+
+  server.tool(
+    "place_order",
+    "Place an order ONLY using a valid, unexpired, single-use confirmation_id returned by preview_order after explicit user confirmation. For orders exceeding ₹2000, set confirm_high_value=true ONLY after a second confirmation.",
+    {
+      confirmation_id: z.string().min(1),
+      confirm_high_value: z.boolean().optional(),
+    },
+    async ({ confirmation_id, confirm_high_value }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          "/orders/place",
+          "POST",
+          {
+            confirmation_id,
+            ...(confirm_high_value !== undefined ? { confirm_high_value } : {}),
+          },
+          userToken
+        );
+        return toJsonResult(result);
+      } catch (error) {
+        return toErrorResult(error, "Failed to place order.");
+      }
+    }
+  );
+
+  server.tool(
+    "track_order",
+    "Track an order's live simulated lifecycle status (PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED) and full status_history.",
+    {
+      order_id: z.string().min(1),
+    },
+    async ({ order_id }) => {
+      try {
+        const result = await apiRequest<unknown>(
+          `/orders/${encodeURIComponent(order_id)}`,
+          "GET",
+          undefined,
+          userToken
+        );
+        return toJsonResult(result);
+      } catch (error) {
+        return toErrorResult(error, "Failed to track order.");
+      }
+    }
+  );
+
+  server.tool(
     "create_order",
-    "Create an order preview from a cart (DOES NOT place the order). Always show this preview to the user and ask for explicit confirmation before calling confirm_order. Orders above ₹2000 require double confirmation.",
+    "Alias of preview_order: create an order preview and return a confirmation_id (does NOT place the order).",
     {
       cart_id: z.string().min(1).optional(),
       delivery_address: z.string().optional(),
@@ -686,7 +797,7 @@ function createMcpServer(userToken: string) {
 
   server.tool(
     "get_order_status",
-    "Retrieve order details, current simulated status (pending_confirmation, placed, confirmed, preparing, out_for_delivery, delivered, cancelled), and full status history.",
+    "Alias of track_order: retrieve order details, current simulated status (PENDING_CONFIRMATION, PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED), and full status history.",
     {
       order_id: z.string().min(1),
     },
