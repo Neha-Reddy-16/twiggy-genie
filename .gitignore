@@ -15,6 +15,10 @@ build/
 # Logs
 *.log
 
+# Local fallback database snapshot
+data-store/
+**/data-store/
+
 # IDE
 .vscode/
 .idea/
