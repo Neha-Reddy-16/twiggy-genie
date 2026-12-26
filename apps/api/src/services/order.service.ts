@@ -110,6 +110,26 @@ export type OrderOperationResult =
 const orders = new Map<string, Order>();
 const confirmationToOrderId = new Map<string, string>();
 
+// Clean up superseded/stale pending previews for the same user + cart so the Orders tab
+// never shows duplicate "Preview" entries alongside a placed order.
+function removePendingPreviewsForCart(
+  userId: string,
+  cartId: string,
+  exceptOrderId?: string
+): void {
+  for (const [id, existing] of orders.entries()) {
+    if (
+      id !== exceptOrderId &&
+      existing.user_id === userId &&
+      existing.cart_id === cartId &&
+      existing.status === "PENDING_CONFIRMATION"
+    ) {
+      confirmationToOrderId.delete(existing.confirmation_id);
+      orders.delete(id);
+    }
+  }
+}
+
 function applySimulatedStatus(order: Order): Order {
   if (
     order.status === "PENDING_CONFIRMATION" ||
@@ -330,6 +350,9 @@ export function createOrderPreview(
     updated_at: now,
   };
 
+  // Supersede any previous unused pending preview for this same cart.
+  removePendingPreviewsForCart(user.id, cart.id);
+
   orders.set(order.id, order);
   confirmationToOrderId.set(confirmationId, order.id);
 
@@ -400,7 +423,8 @@ function finalizePlacement(
     note: STATUS_NOTES.PLACED,
   });
 
-  // Clear the originating cart now that the order is placed.
+  // Remove any leftover stale pending previews for the same cart, then clear the cart.
+  removePendingPreviewsForCart(user.id, order.cart_id, order.id);
   clearCart(order.cart_id, user.id);
 
   return { ok: true, order: applySimulatedStatus(order) };
