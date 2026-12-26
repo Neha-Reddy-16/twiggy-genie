@@ -8,6 +8,7 @@ import {
   createOrderPreview,
   getOrderForUser,
   listOrdersForUser,
+  placeOrderByConfirmationId,
 } from "../services/order.service.js";
 
 const createOrderSchema = z.object({
@@ -18,6 +19,11 @@ const createOrderSchema = z.object({
 });
 
 const confirmOrderSchema = z.object({
+  confirm_high_value: z.boolean().optional(),
+});
+
+const placeOrderSchema = z.object({
+  confirmation_id: z.string().trim().min(1),
   confirm_high_value: z.boolean().optional(),
 });
 
@@ -70,6 +76,50 @@ export function createOrderPreviewController(
     message: result.order.requires_high_value_confirmation
       ? "Order preview created. Total exceeds ₹2000 — double confirmation required before placement."
       : "Order preview created. Explicit user confirmation required before placement.",
+    data: result.order,
+  });
+}
+
+export function placeOrderController(
+  req: AuthenticatedRequest,
+  res: Response
+): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Authentication required" });
+    return;
+  }
+
+  const parsed = placeOrderSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      code: "CONFIRMATION_ID_REQUIRED",
+      message:
+        "A valid confirmation_id from preview_order is required to place an order.",
+      errors: parsed.error.issues,
+    });
+    return;
+  }
+
+  const result = placeOrderByConfirmationId(
+    parsed.data.confirmation_id,
+    req.user,
+    { confirm_high_value: parsed.data.confirm_high_value }
+  );
+
+  if (!result.ok) {
+    res.status(result.status).json({
+      success: false,
+      code: result.code,
+      message: result.message,
+      ...(result.details !== undefined ? { details: result.details } : {}),
+    });
+    return;
+  }
+
+  res.status(200).json({
+    success: true,
+    message: "Order placed successfully",
     data: result.order,
   });
 }

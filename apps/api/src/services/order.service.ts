@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { clearCart, DELIVERY_FEE, getCartForUser } from "./cart.service.js";
 import { checkDishSafety, getDishById } from "./dish.service.js";
 import { calculateETA, type Coordinates } from "./eta.service.js";
@@ -13,31 +13,38 @@ const SIM_STEP_MS = Math.max(
   Number(process.env.ORDER_SIM_STEP_MS) || 15_000
 );
 
+// Preview confirmation_id expires after 10 minutes (configurable for tests).
+export const CONFIRMATION_TTL_MS = Math.max(
+  1000,
+  Number(process.env.CONFIRMATION_TTL_MS) || 10 * 60 * 1000
+);
+
 export type OrderStatus =
-  | "pending_confirmation"
-  | "placed"
-  | "confirmed"
-  | "preparing"
-  | "out_for_delivery"
-  | "delivered"
-  | "cancelled";
+  | "PENDING_CONFIRMATION"
+  | "PLACED"
+  | "ACCEPTED"
+  | "PREPARING"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED";
 
 export const SIMULATOR_SEQUENCE: OrderStatus[] = [
-  "placed",
-  "confirmed",
-  "preparing",
-  "out_for_delivery",
-  "delivered",
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
 ];
 
 const STATUS_NOTES: Record<OrderStatus, string> = {
-  pending_confirmation: "Order preview created. Awaiting explicit user confirmation.",
-  placed: "Order confirmed and placed by user.",
-  confirmed: "Restaurant accepted the order.",
-  preparing: "Chef is preparing your dishes.",
-  out_for_delivery: "Delivery partner picked up your order and is on the way.",
-  delivered: "Order delivered. Enjoy your meal!",
-  cancelled: "Order was cancelled.",
+  PENDING_CONFIRMATION:
+    "Order preview created. Awaiting explicit user confirmation with confirmation_id.",
+  PLACED: "Order confirmed and placed by user.",
+  ACCEPTED: "Restaurant accepted the order.",
+  PREPARING: "Chef is preparing your dishes.",
+  OUT_FOR_DELIVERY: "Delivery partner picked up your order and is on the way.",
+  DELIVERED: "Order delivered. Enjoy your meal!",
+  CANCELLED: "Order was cancelled.",
 };
 
 export interface StatusHistoryEntry {
@@ -61,6 +68,9 @@ export interface Order {
   id: string;
   user_id: string;
   cart_id: string;
+  confirmation_id: string;
+  confirmation_expires_at: string;
+  confirmation_used: boolean;
   restaurant_id: string;
   restaurant_name: string;
   items: OrderItem[];
@@ -93,12 +103,13 @@ export type OrderOperationResult =
     };
 
 const orders = new Map<string, Order>();
+const confirmationToOrderId = new Map<string, string>();
 
 function applySimulatedStatus(order: Order): Order {
   if (
-    order.status === "pending_confirmation" ||
-    order.status === "cancelled" ||
-    order.status === "delivered" ||
+    order.status === "PENDING_CONFIRMATION" ||
+    order.status === "CANCELLED" ||
+    order.status === "DELIVERED" ||
     !order.placed_at
   ) {
     return order;
@@ -117,7 +128,10 @@ function applySimulatedStatus(order: Order): Order {
       const nextStatus = SIMULATOR_SEQUENCE[i];
       if (!nextStatus) continue;
       const stepTime = new Date(
-        Math.min(Date.now(), placedMs + Math.max(0, i - order.manual_stage_offset) * SIM_STEP_MS)
+        Math.min(
+          Date.now(),
+          placedMs + Math.max(0, i - order.manual_stage_offset) * SIM_STEP_MS
+        )
       ).toISOString();
       order.status = nextStatus;
       order.status_history.push({
@@ -244,12 +258,18 @@ export function createOrderPreview(
   ];
 
   const total = Number((cart.subtotal + DELIVERY_FEE).toFixed(2));
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + CONFIRMATION_TTL_MS).toISOString();
+  const confirmationId = `cfm_${randomBytes(12).toString("hex")}`;
 
   const order: Order = {
     id: randomUUID(),
     user_id: user.id,
     cart_id: cart.id,
+    confirmation_id: confirmationId,
+    confirmation_expires_at: expiresAt,
+    confirmation_used: false,
     restaurant_id: validation.restaurant_id,
     restaurant_name: validation.restaurant_name,
     items: cart.items.map((item) => ({
@@ -268,16 +288,19 @@ export function createOrderPreview(
     requires_high_value_confirmation: total > HIGH_VALUE_ORDER_THRESHOLD,
     allergens_present: allergensPresent,
     diet_verified: true,
-    delivery_address: options?.delivery_address?.trim() || `${user.city} (default address)`,
+    delivery_address:
+      options?.delivery_address?.trim() ||
+      user.address ||
+      `${user.city} (default address)`,
     customer_coordinates: coords ?? null,
     eta_minutes: eta?.total_eta_minutes ?? null,
     estimated_delivery_at: eta?.estimated_delivery_at ?? null,
-    status: "pending_confirmation",
+    status: "PENDING_CONFIRMATION",
     status_history: [
       {
-        status: "pending_confirmation",
+        status: "PENDING_CONFIRMATION",
         timestamp: now,
-        note: STATUS_NOTES.pending_confirmation,
+        note: STATUS_NOTES.PENDING_CONFIRMATION,
       },
     ],
     placed_at: null,
@@ -287,25 +310,16 @@ export function createOrderPreview(
   };
 
   orders.set(order.id, order);
+  confirmationToOrderId.set(confirmationId, order.id);
 
   return { ok: true, order };
 }
 
-export function confirmOrder(
-  orderId: string,
+function finalizePlacement(
+  order: Order,
   user: UserProfile,
   options?: { confirm_high_value?: boolean | undefined }
 ): OrderOperationResult {
-  const order = orders.get(orderId);
-  if (!order) {
-    return {
-      ok: false,
-      status: 404,
-      code: "ORDER_NOT_FOUND",
-      message: "Order not found.",
-    };
-  }
-
   if (order.user_id !== user.id) {
     return {
       ok: false,
@@ -315,12 +329,22 @@ export function confirmOrder(
     };
   }
 
-  if (order.status !== "pending_confirmation") {
+  if (order.confirmation_used || order.status !== "PENDING_CONFIRMATION") {
     return {
       ok: false,
       status: 409,
-      code: "INVALID_ORDER_STATE",
-      message: `Order cannot be confirmed because its status is '${order.status}'.`,
+      code: "CONFIRMATION_ALREADY_USED",
+      message: `Order cannot be placed because its status is '${order.status}'.`,
+    };
+  }
+
+  if (Date.now() > new Date(order.confirmation_expires_at).getTime()) {
+    return {
+      ok: false,
+      status: 410,
+      code: "CONFIRMATION_EXPIRED",
+      message:
+        "This confirmation_id has expired. Call preview_order again to generate a fresh confirmation_id.",
     };
   }
 
@@ -337,6 +361,7 @@ export function confirmOrder(
       message: `This order total is ₹${order.total}, which exceeds ₹${HIGH_VALUE_ORDER_THRESHOLD}. Please ask the user to explicitly confirm this high-value order again (set confirm_high_value: true).`,
       details: {
         order_id: order.id,
+        confirmation_id: order.confirmation_id,
         total: order.total,
         threshold: HIGH_VALUE_ORDER_THRESHOLD,
       },
@@ -344,19 +369,77 @@ export function confirmOrder(
   }
 
   const now = new Date().toISOString();
-  order.status = "placed";
+  order.confirmation_used = true;
+  order.status = "PLACED";
   order.placed_at = now;
   order.updated_at = now;
   order.status_history.push({
-    status: "placed",
+    status: "PLACED",
     timestamp: now,
-    note: STATUS_NOTES.placed,
+    note: STATUS_NOTES.PLACED,
   });
 
   // Clear the originating cart now that the order is placed.
   clearCart(order.cart_id, user.id);
 
   return { ok: true, order: applySimulatedStatus(order) };
+}
+
+// Strict contract endpoint: requires a valid, unexpired, single-use confirmation_id from preview_order.
+export function placeOrderByConfirmationId(
+  confirmationId: string,
+  user: UserProfile,
+  options?: { confirm_high_value?: boolean | undefined }
+): OrderOperationResult {
+  const trimmed = confirmationId?.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      status: 400,
+      code: "CONFIRMATION_ID_REQUIRED",
+      message:
+        "A valid, unexpired confirmation_id from preview_order is required to place an order.",
+    };
+  }
+
+  const orderId = confirmationToOrderId.get(trimmed);
+  if (!orderId) {
+    return {
+      ok: false,
+      status: 404,
+      code: "INVALID_CONFIRMATION_ID",
+      message: "Invalid confirmation_id. Call preview_order first.",
+    };
+  }
+
+  const order = orders.get(orderId);
+  if (!order) {
+    return {
+      ok: false,
+      status: 404,
+      code: "ORDER_NOT_FOUND",
+      message: "Order not found.",
+    };
+  }
+
+  return finalizePlacement(order, user, options);
+}
+
+export function confirmOrder(
+  orderId: string,
+  user: UserProfile,
+  options?: { confirm_high_value?: boolean | undefined }
+): OrderOperationResult {
+  const order = orders.get(orderId);
+  if (!order) {
+    return {
+      ok: false,
+      status: 404,
+      code: "ORDER_NOT_FOUND",
+      message: "Order not found.",
+    };
+  }
+  return finalizePlacement(order, user, options);
 }
 
 export function getOrderForUser(
@@ -406,9 +489,9 @@ export function cancelOrder(
   const order = check.order;
 
   if (
-    order.status !== "pending_confirmation" &&
-    order.status !== "placed" &&
-    order.status !== "confirmed"
+    order.status !== "PENDING_CONFIRMATION" &&
+    order.status !== "PLACED" &&
+    order.status !== "ACCEPTED"
   ) {
     return {
       ok: false,
@@ -419,12 +502,13 @@ export function cancelOrder(
   }
 
   const now = new Date().toISOString();
-  order.status = "cancelled";
+  order.status = "CANCELLED";
+  order.confirmation_used = true;
   order.updated_at = now;
   order.status_history.push({
-    status: "cancelled",
+    status: "CANCELLED",
     timestamp: now,
-    note: STATUS_NOTES.cancelled,
+    note: STATUS_NOTES.CANCELLED,
   });
 
   return { ok: true, order };
@@ -440,16 +524,17 @@ export function advanceOrderStatus(
   }
   const order = check.order;
 
-  if (order.status === "pending_confirmation") {
+  if (order.status === "PENDING_CONFIRMATION") {
     return {
       ok: false,
       status: 409,
       code: "NOT_PLACED",
-      message: "Order must be explicitly confirmed and placed before advancing delivery status.",
+      message:
+        "Order must be explicitly confirmed and placed before advancing delivery status.",
     };
   }
 
-  if (order.status === "cancelled" || order.status === "delivered") {
+  if (order.status === "CANCELLED" || order.status === "DELIVERED") {
     return {
       ok: false,
       status: 409,
