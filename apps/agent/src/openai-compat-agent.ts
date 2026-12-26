@@ -431,6 +431,7 @@ export async function runOpenAiCompatMcpAgent(params: {
               "remove_from_cart",
               "clear_cart",
               "create_cart",
+              "place_order",
               "confirm_order",
             ].includes(tc.name)
           ) {
@@ -438,6 +439,8 @@ export async function runOpenAiCompatMcpAgent(params: {
           }
           if (
             [
+              "preview_order",
+              "place_order",
               "create_order",
               "confirm_order",
               "cancel_order",

@@ -144,6 +144,18 @@ app.get("/api/eval/me", (req, res) =>
 app.patch("/api/eval/me", (req, res) =>
   proxyToCommerceApi(req, res, "/api/eval/me", "PATCH")
 );
+app.post("/api/auth/signup", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/auth/signup", "POST")
+);
+app.post("/api/auth/login", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/auth/login", "POST")
+);
+app.get("/api/auth/me", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/auth/me", "GET")
+);
+app.patch("/api/auth/me", (req, res) =>
+  proxyToCommerceApi(req, res, "/api/auth/me", "PATCH")
+);
 app.get("/cart", (req, res) => proxyToCommerceApi(req, res, "/cart", "GET"));
 app.post("/cart", (req, res) => proxyToCommerceApi(req, res, "/cart", "POST"));
 app.post("/cart/:id/items", (req, res) =>
@@ -171,6 +183,9 @@ app.delete("/cart/:id", (req, res) =>
 app.post("/eta", (req, res) => proxyToCommerceApi(req, res, "/eta", "POST"));
 app.get("/orders", (req, res) => proxyToCommerceApi(req, res, "/orders", "GET"));
 app.post("/orders", (req, res) => proxyToCommerceApi(req, res, "/orders", "POST"));
+app.post("/orders/place", (req, res) =>
+  proxyToCommerceApi(req, res, "/orders/place", "POST")
+);
 app.get("/orders/:id", (req, res) =>
   proxyToCommerceApi(req, res, `/orders/${encodeURIComponent(String(req.params.id))}`, "GET")
 );
@@ -416,12 +431,12 @@ app.post("/chat", async (req: Request, res: Response) => {
                 },
               });
               if (
-                ["add_to_cart", "update_cart", "remove_from_cart", "clear_cart", "create_cart", "confirm_order"].includes(name)
+                ["add_to_cart", "update_cart", "remove_from_cart", "clear_cart", "create_cart", "place_order", "confirm_order"].includes(name)
               ) {
                 emit({ type: "cart_updated", data: { trigger: name } });
               }
               if (
-                ["create_order", "confirm_order", "cancel_order", "advance_order_status"].includes(name)
+                ["preview_order", "place_order", "create_order", "confirm_order", "cancel_order", "advance_order_status"].includes(name)
               ) {
                 emit({ type: "order_updated", data: { trigger: name } });
               }

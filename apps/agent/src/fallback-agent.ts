@@ -83,6 +83,8 @@ interface CartData {
 
 interface OrderData {
   id: string;
+  confirmation_id?: string;
+  confirmation_expires_at?: string;
   restaurant_name: string;
   items: { name: string; quantity: number; line_total: number }[];
   subtotal: number;
@@ -323,12 +325,12 @@ export async function runFallbackMcpAgent(params: {
         },
       });
       if (
-        ["add_to_cart", "update_cart", "remove_from_cart", "clear_cart", "create_cart", "confirm_order"].includes(name)
+        ["add_to_cart", "update_cart", "remove_from_cart", "clear_cart", "create_cart", "place_order", "confirm_order"].includes(name)
       ) {
         emit({ type: "cart_updated", data: { trigger: name } });
       }
       if (
-        ["create_order", "confirm_order", "cancel_order", "advance_order_status"].includes(name)
+        ["preview_order", "place_order", "create_order", "confirm_order", "cancel_order", "advance_order_status"].includes(name)
       ) {
         emit({ type: "order_updated", data: { trigger: name } });
       }
@@ -377,7 +379,7 @@ export async function runFallbackMcpAgent(params: {
     // 1. Show cart intent
     if (/\b(show|view|check|what(?:'s| is) in)\b.*\bcart\b/i.test(lower)) {
       const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
-        "get_cart",
+        "view_cart",
         {}
       );
       const cart = cartRes.data?.data;
@@ -424,7 +426,7 @@ export async function runFallbackMcpAgent(params: {
         {}
       );
       const active = (ordersRes.data?.data ?? []).find(
-        (o) => !["pending_confirmation", "delivered", "cancelled"].includes(o.status)
+        (o) => !["PENDING_CONFIRMATION", "DELIVERED", "CANCELLED"].includes(o.status)
       );
       if (!active) {
         await emitText(emit, "No active placed order found to advance.");
@@ -459,7 +461,7 @@ export async function runFallbackMcpAgent(params: {
         {}
       );
       const pending = (ordersRes.data?.data ?? []).find((o) =>
-        ["pending_confirmation", "placed", "confirmed"].includes(o.status)
+        ["PENDING_CONFIRMATION", "PLACED", "ACCEPTED"].includes(o.status)
       );
       if (!pending) {
         await emitText(emit, "There is no cancellable order right now.");
@@ -490,18 +492,18 @@ export async function runFallbackMcpAgent(params: {
         {}
       );
       const pending = (ordersRes.data?.data ?? []).find(
-        (o) => o.status === "pending_confirmation"
+        (o) => o.status === "PENDING_CONFIRMATION"
       );
 
       if (!pending) {
         const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
-          "get_cart",
+          "view_cart",
           {}
         );
         const cart = cartRes.data?.data;
         if (cart && cart.items.length > 0) {
           const previewRes = await callMcpTool<{ success: boolean; data: OrderData }>(
-            "create_order",
+            "preview_order",
             { cart_id: cart.id }
           );
           if (previewRes.ok && previewRes.data?.data) {
@@ -511,7 +513,7 @@ export async function runFallbackMcpAgent(params: {
               : `\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to abort.`;
             await emitText(
               emit,
-              `I've created an **order preview** from **${o.restaurant_name}** (not placed yet):\n- Subtotal: ₹${o.subtotal}\n- Delivery fee: ₹${o.delivery_fee}\n- **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${highValWarning}`
+              `I've created an **order preview** from **${o.restaurant_name}** (not placed yet):\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal}\n- Delivery fee: ₹${o.delivery_fee}\n- **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${highValWarning}`
             );
             return;
           }
@@ -540,9 +542,9 @@ export async function runFallbackMcpAgent(params: {
       }
 
       const confirmRes = await callMcpTool<{ success: boolean; data: OrderData; message?: string }>(
-        "confirm_order",
+        "place_order",
         {
-          order_id: pending.id,
+          confirmation_id: pending.confirmation_id || pending.id,
           ...(pending.total > HIGH_VALUE_THRESHOLD
             ? { confirm_high_value: true }
             : {}),
@@ -841,7 +843,7 @@ export async function runFallbackMcpAgent(params: {
       );
       if (addRes.ok && addRes.data?.data) {
         const previewRes = await callMcpTool<{ success: boolean; data: OrderData }>(
-          "create_order",
+          "preview_order",
           {
             cart_id: addRes.data.data.id,
           }
