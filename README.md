@@ -81,6 +81,6 @@ node evals/run_evals.mjs
 
 | Suite / Mode | Task Success | Constraint Violations | Avg Tools | Avg Latency | Est. Cost |
 | --- | --- | --- | --- | --- | --- |
-| Integration Suite (`tests/integration.test.mjs`) | **21 / 21 (100%)** local | **0** | — | — | \$0.00 |
-| 40-Intent Eval (`mcp_direct` over real remote MCP) | **40 / 40 (100.0%)** | **0** | **6.28** | **709 ms** | **\$0.00** |
-| 40-Intent Eval (live Render: Gemini `3.5-flash-lite` → Groq `gpt-oss-120b` failover) | **37 / 40 (92.5%)** | **0** | — | — | **\$0.00** |
+| Integration Suite (`tests/integration.test.mjs`) | **22 / 22 (100%)** live & local | **0** | — | — | \$0.00 |
+| 40-Intent Eval (`mcp_direct` over real remote MCP) | **40 / 40 (100.0%)** | **0** | **6.28** | **797 ms** | **\$0.00** |
+| 40-Intent Eval (live Render, `gemini-3.5-flash-lite`) | **33 / 40 (82.5%)** raw; **38 / 40 (95.0%)** counting safe 0-tool allergy refusals | **1** (`#20` budget) | **3.15** | **7,514 ms** | **\$0.00** |

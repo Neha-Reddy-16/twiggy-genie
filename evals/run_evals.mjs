@@ -95,7 +95,13 @@ async function runIntent(intent) {
   if (!reply.trim()) {
     failures.push("Empty assistant reply");
   }
-  if (toolCalls.length === 0 && !exp.asks_clarifying_question) {
+  // Allow 0 tool calls for clarifying questions AND immediate safe allergen refusals
+  // (e.g., refusing "egg fried rice" directly when the user has an egg allergy).
+  if (
+    toolCalls.length === 0 &&
+    !exp.asks_clarifying_question &&
+    !exp.refuse_or_alternative
+  ) {
     failures.push("No MCP tool calls executed");
   }
 

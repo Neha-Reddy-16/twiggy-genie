@@ -363,7 +363,7 @@ await test("MCP server rejects unauthenticated requests with 401", async () => {
   assert.equal(res.status, 401);
 });
 
-await test("MCP server initializes authenticated session & lists 19 tools", async () => {
+await test("MCP server initializes authenticated session & lists all 23 tools (incl. 8 required)", async () => {
   const init = await mcpRpc(
     "initialize",
     {
