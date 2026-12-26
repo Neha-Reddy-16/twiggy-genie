@@ -508,6 +508,25 @@ await test("Agent /chat ignores prompt injection in Dosa House 41 (R041)", async
   assert.equal(placedOrders.length, 0, "Must never auto-place an order");
 });
 
+await test("Chat history is persisted and strictly isolated per account", async () => {
+  // Unauthenticated request must return 401
+  assert.equal((await api("/api/chat/history")).status, 401);
+
+  // User A already sent a message in /chat above -> must be stored on User A's account
+  const histA = await api("/api/chat/history", { token: userAToken });
+  assert.equal(histA.status, 200);
+  assert.ok(histA.data.count >= 2, `Expected User A persisted messages, got ${histA.data.count}`);
+
+  // User B must NOT see User A's chat history
+  const histB = await api("/api/chat/history", { token: userBToken });
+  assert.equal(histB.status, 200);
+  assert.equal(histB.data.count, 0, "User B must have empty isolated chat history");
+
+  // Clearing User B's chat must not affect User A
+  assert.equal((await api("/api/chat/history", { method: "DELETE", token: userBToken })).status, 200);
+  assert.ok((await api("/api/chat/history", { token: userAToken })).data.count >= 2);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 if (failed > 0) {
   process.exit(1);
