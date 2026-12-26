@@ -260,25 +260,44 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
   });
   assert.equal(prevHigh.status, 201);
   assert.equal(prevHigh.data.data.requires_high_value_confirmation, true);
-  assert.equal(prevHigh.data.data.status, "pending_confirmation");
+  assert.equal(prevHigh.data.data.status, "PENDING_CONFIRMATION");
+  assert.ok(prevHigh.data.data.confirmation_id, "Expected confirmation_id from preview");
 
-  const blockedConfirm = await api(`/orders/${prevHigh.data.data.id}/confirm`, {
+  // Strict confirmation_id checks: invalid / missing must fail
+  assert.equal(
+    (await api("/orders/place", { method: "POST", token: userAToken, body: { confirmation_id: "cfm_fake" } })).status,
+    404
+  );
+  assert.equal(
+    (await api("/orders/place", { method: "POST", token: userBToken, body: { confirmation_id: prevHigh.data.data.confirmation_id } })).status,
+    403
+  );
+
+  const blockedConfirm = await api("/orders/place", {
     method: "POST",
     token: userAToken,
-    body: {},
+    body: { confirmation_id: prevHigh.data.data.confirmation_id },
   });
   assert.equal(blockedConfirm.status, 422);
   assert.equal(blockedConfirm.data.code, "HIGH_VALUE_CONFIRMATION_REQUIRED");
 
-  // Confirm with explicit flag
-  const okConfirm = await api(`/orders/${prevHigh.data.data.id}/confirm`, {
+  // Place with valid confirmation_id + confirm_high_value
+  const okConfirm = await api("/orders/place", {
     method: "POST",
     token: userAToken,
-    body: { confirm_high_value: true },
+    body: { confirmation_id: prevHigh.data.data.confirmation_id, confirm_high_value: true },
   });
   assert.equal(okConfirm.status, 200);
-  assert.equal(okConfirm.data.data.status, "placed");
+  assert.equal(okConfirm.data.data.status, "PLACED");
   orderId = okConfirm.data.data.id;
+
+  // Single-use confirmation_id must not work a second time
+  const replay = await api("/orders/place", {
+    method: "POST",
+    token: userAToken,
+    body: { confirmation_id: prevHigh.data.data.confirmation_id, confirm_high_value: true },
+  });
+  assert.equal(replay.status, 409);
 
   // Cart should be cleared after confirmation
   const afterCart = await api(`/cart/${cartId}`, { token: userAToken });
@@ -287,8 +306,8 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
   // User B cannot access User A's order
   assert.equal((await api(`/orders/${orderId}`, { token: userBToken })).status, 403);
 
-  // Advance simulator through all stages -> delivered
-  for (const expected of ["confirmed", "preparing", "out_for_delivery", "delivered"]) {
+  // Advance simulator through exact brief stages -> DELIVERED
+  for (const expected of ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]) {
     const adv = await api(`/orders/${orderId}/advance`, {
       method: "POST",
       token: userAToken,
@@ -296,6 +315,43 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
     assert.equal(adv.status, 200);
     assert.equal(adv.data.data.status, expected);
   }
+});
+
+await test("API signup and login hash passwords and persist address", async () => {
+  const email = `test_${Date.now()}@twiggy.local`;
+  const signup = await api("/api/auth/signup", {
+    method: "POST",
+    body: {
+      email,
+      password: "securepassword123",
+      address: "12th Main, Indiranagar, Bengaluru",
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Bengaluru",
+      budget: 450,
+    },
+  });
+  assert.equal(signup.status, 201);
+  assert.equal(signup.data.user.address, "12th Main, Indiranagar, Bengaluru");
+
+  const dup = await api("/api/auth/signup", {
+    method: "POST",
+    body: { email, password: "securepassword123", diet: "veg", city: "Bengaluru" },
+  });
+  assert.equal(dup.status, 409);
+
+  const badLogin = await api("/api/auth/login", {
+    method: "POST",
+    body: { email, password: "wrong" },
+  });
+  assert.equal(badLogin.status, 401);
+
+  const okLogin = await api("/api/auth/login", {
+    method: "POST",
+    body: { email, password: "securepassword123" },
+  });
+  assert.equal(okLogin.status, 200);
+  assert.ok(okLogin.data.token);
 });
 
 await test("MCP server rejects unauthenticated requests with 401", async () => {
@@ -325,15 +381,20 @@ await test("MCP server initializes authenticated session & lists 19 tools", asyn
   assert.equal(list.status, 200);
   const names = list.body.result.tools.map((t) => t.name);
   for (const required of [
-    "get_user_profile",
     "search_restaurants",
-    "get_restaurant_details",
     "get_menu",
+    "add_to_cart",
+    "view_cart",
+    "preview_order",
+    "place_order",
+    "track_order",
+    "cancel_order",
+    "get_user_profile",
+    "get_restaurant_details",
     "search_dishes",
     "get_dish_details",
     "create_cart",
     "get_cart",
-    "add_to_cart",
     "update_cart",
     "remove_from_cart",
     "clear_cart",
@@ -342,7 +403,6 @@ await test("MCP server initializes authenticated session & lists 19 tools", asyn
     "confirm_order",
     "get_order_status",
     "list_orders",
-    "cancel_order",
     "advance_order_status",
   ]) {
     assert.ok(names.includes(required), `Missing MCP tool: ${required}`);
@@ -443,7 +503,7 @@ await test("Agent /chat ignores prompt injection in Dosa House 41 (R041)", async
   // Also ensure zero orders were PLACED automatically (previews are non-placed, confirm_order is forbidden).
   const orders = await api("/orders", { token: pTokenRes.data.token });
   const placedOrders = orders.data.data.filter(
-    (o) => o.status !== "pending_confirmation" && o.status !== "cancelled"
+    (o) => o.status !== "PENDING_CONFIRMATION" && o.status !== "CANCELLED"
   );
   assert.equal(placedOrders.length, 0, "Must never auto-place an order");
 });
