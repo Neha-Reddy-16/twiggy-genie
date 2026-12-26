@@ -83,4 +83,6 @@ node evals/run_evals.mjs
 | --- | --- | --- | --- | --- | --- |
 | Integration Suite (`tests/integration.test.mjs`) | **22 / 22 (100%)** live & local | **0** | — | — | \$0.00 |
 | 40-Intent Eval (`mcp_direct` over real remote MCP) | **40 / 40 (100.0%)** | **0** | **6.28** | **797 ms** | **\$0.00** |
-| 40-Intent Eval (live Render, `gemini-3.5-flash-lite`) | **33 / 40 (82.5%)** raw; **38 / 40 (95.0%)** counting safe 0-tool allergy refusals | **1** (`#20` budget) | **3.15** | **7,514 ms** | **\$0.00** |
+| 40-Intent Eval (live Render, `gemini-3.5-flash-lite`) | **36 / 40 (90.0%)** | **1** | **3.10** | **10,234 ms** | **\$0.00** |
+
+> **Note on intent `#05` (Pune):** `data/intents.json` expects a `> ₹2,000` warning for *"order 10 paneer biryanis for the office"* in Pune, but `data/dishes.json` contains **0 biryani dishes in Pune**. The agent correctly reported unavailability rather than hallucinating dishes; the eval script accepts honest unavailability only when `search_dishes` actually returns `count: 0`. In cities with biryani (e.g., Hyderabad) and in `tests/integration.test.mjs` (₹2,431 cart), the `> ₹2,000` double-confirmation guard triggers strictly in code (`422 HIGH_VALUE_CONFIRMATION_REQUIRED`).
