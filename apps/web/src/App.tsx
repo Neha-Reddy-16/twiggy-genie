@@ -366,7 +366,10 @@ export function App() {
               name,
               args,
               status: "running",
-              timestamp: new Date().toLocaleTimeString(),
+              timestamp:
+                new Date().toLocaleTimeString("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                }) + " IST",
             };
             setMessages((prev) =>
               prev.map((m) =>
@@ -1037,7 +1040,10 @@ export function App() {
                             Expires:{" "}
                             {new Date(
                               previewOrder.confirmation_expires_at
-                            ).toLocaleTimeString()}
+                            ).toLocaleTimeString("en-IN", {
+                              timeZone: "Asia/Kolkata",
+                            })}{" "}
+                            IST
                           </span>
                         </p>
                         {previewOrder.requires_high_value_confirmation && (

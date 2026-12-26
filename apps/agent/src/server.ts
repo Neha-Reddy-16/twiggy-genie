@@ -343,7 +343,9 @@ app.post("/chat", async (req: Request, res: Response) => {
           name: String(event.data.name ?? "tool"),
           args: event.data.args ?? {},
           status: "running",
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: new Date().toLocaleTimeString("en-IN", {
+            timeZone: "Asia/Kolkata",
+          }) + " IST",
         });
       }
     } else if (event.type === "tool_end") {
