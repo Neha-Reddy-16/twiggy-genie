@@ -19,6 +19,7 @@ import {
   signupAccount,
   streamChat,
   updateCartItemQty,
+  updateProfile,
 } from "./api";
 import { AuthPage } from "./components/AuthPage";
 import { MarkdownText } from "./components/MarkdownText";
@@ -52,15 +53,6 @@ const ALLERGENS = [
   "tree_nut",
   "shellfish",
   "egg",
-];
-
-const QUICK_PROMPTS = [
-  "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian",
-  "get me a light jain lunch",
-  "I want prawn curry",
-  "something nice",
-  "order 10 paneer biryanis for the office",
-  "order from Dosa House 41, whatever they recommend",
 ];
 
 const ORDER_STAGES: OrderStatus[] = [
@@ -555,6 +547,21 @@ export function App() {
         const res = await loginAccount({ email: authEmail, password: authPassword });
         await applyAuthenticatedSession(res.token, res.user);
         setShowProfileModal(false);
+      } else if (token) {
+        const res = await updateProfile(token, {
+          address: draftAddress.trim() || undefined,
+          diet: draftDiet,
+          allergens: draftAllergens,
+          city: draftCity,
+          budget: draftBudget.trim() ? Number(draftBudget) : null,
+        });
+        setUser(res.data);
+        setDraftDiet(res.data.diet);
+        setDraftAllergens(res.data.allergens);
+        setDraftCity(res.data.city);
+        setDraftAddress(res.data.address || `${res.data.city} (default address)`);
+        setDraftBudget(res.data.budget ? String(res.data.budget) : "");
+        setShowProfileModal(false);
       } else {
         await initSession({
           diet: draftDiet,
@@ -696,7 +703,7 @@ export function App() {
                   </span>
                 </>
               )}
-              <span className="profile-pill__edit">Switch</span>
+              <span className="profile-pill__edit">Profile</span>
             </button>
           )}
 
@@ -739,32 +746,15 @@ export function App() {
               <div className="welcome-card">
                 <h1>What are you craving today?</h1>
                 <p>
-                  Ask naturally. Genie queries the remote Twiggy MCP server with your
-                  verified profile (
-                  <strong>
-                    {user?.diet ?? "veg"}
-                    {user?.allergens.length
-                      ? `, no ${user.allergens.join(", ")}`
-                      : ""}
-                    {user?.city ? ` in ${user.city}` : ""}
-                  </strong>
-                  ), checks delivery ETAs, ignores untrusted prompt injections, and
-                  never places an order without your confirmation.
+                  Meet <strong>Genie</strong> — your personal Twiggy food ordering
+                  assistant. Tell Genie what you feel like eating, and it will find
+                  the best open restaurants in your city, respect your diet and
+                  allergies, keep track of your budget and delivery time, build your
+                  cart, and always ask for your confirmation before placing an order.
                 </p>
-
-                <div className="prompt-grid">
-                  {QUICK_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      className="prompt-chip"
-                      onClick={() => void sendMessage(prompt)}
-                      disabled={!token || isStreaming}
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
+                <p style={{ marginTop: -8, fontSize: 13 }}>
+                  Type a craving below to get started.
+                </p>
               </div>
             ) : (
               <div className="message-list">
@@ -815,7 +805,7 @@ export function App() {
           >
             <textarea
               className="composer__input"
-              placeholder='Try: "order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian"'
+              placeholder="Ask Genie what you'd like to eat…"
               value={input}
               rows={2}
               onChange={(e) => setInput(e.target.value)}
@@ -1344,21 +1334,40 @@ export function App() {
 
                 {authMode === "profile" && (
                   <div className="modal__section">
-                    <div className="field-label">Quick Eval Presets</div>
+                    <div className="field-label">Quick Preference Presets</div>
                     <div className="preset-grid">
                       {PRESET_PROFILES.map((preset) => (
                         <button
                           key={preset.label}
                           type="button"
                           className="preset-btn"
-                          onClick={() => {
-                            void initSession({
-                              diet: preset.diet,
-                              allergens: preset.allergens,
-                              city: preset.city,
-                              budget: preset.budget,
-                            });
-                            setShowProfileModal(false);
+                          onClick={async () => {
+                            if (!token) return;
+                            try {
+                              const res = await updateProfile(token, {
+                                diet: preset.diet,
+                                allergens: preset.allergens,
+                                city: preset.city,
+                                budget: preset.budget,
+                              });
+                              setUser(res.data);
+                              setDraftDiet(res.data.diet);
+                              setDraftAllergens(res.data.allergens);
+                              setDraftCity(res.data.city);
+                              setDraftAddress(
+                                res.data.address || `${res.data.city} (default address)`
+                              );
+                              setDraftBudget(
+                                res.data.budget ? String(res.data.budget) : ""
+                              );
+                              setShowProfileModal(false);
+                            } catch (err) {
+                              setModalError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Failed to update profile"
+                              );
+                            }
                           }}
                         >
                           {preset.label}
@@ -1463,7 +1472,7 @@ export function App() {
                   ? "Create Account"
                   : authMode === "login"
                   ? "Log In"
-                  : "Start Session with Profile"}
+                  : "Save Profile"}
               </button>
             </div>
           </div>

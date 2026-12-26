@@ -84,6 +84,27 @@ export function fetchMe(token: string): Promise<{ success: boolean; data: UserPr
   return apiJson("/api/eval/me", { method: "GET" }, token);
 }
 
+export function updateProfile(
+  token: string,
+  updates: {
+    name?: string;
+    address?: string;
+    diet?: UserDiet;
+    allergens?: string[];
+    city?: string;
+    budget?: number | null;
+  }
+): Promise<{ success: boolean; data: UserProfile }> {
+  return apiJson(
+    "/api/auth/me",
+    {
+      method: "PATCH",
+      body: JSON.stringify(updates),
+    },
+    token
+  );
+}
+
 export function fetchChatHistory(
   token: string
 ): Promise<{
