@@ -3,13 +3,16 @@ import {
   AGENT_URL,
   advanceOrderSimulator,
   cancelUserOrder,
+  clearServerChatHistory,
   clearUserCart,
   confirmUserOrder,
   createOrderPreview,
   createUserToken,
   fetchCart,
   fetchCartEta,
+  fetchChatHistory,
   fetchHealth,
+  fetchMe,
   fetchOrders,
   loginAccount,
   removeCartItem,
@@ -17,6 +20,7 @@ import {
   streamChat,
   updateCartItemQty,
 } from "./api";
+import { AuthPage } from "./components/AuthPage";
 import { MarkdownText } from "./components/MarkdownText";
 import { ToolCallCard } from "./components/ToolCallCard";
 import type {
@@ -140,6 +144,7 @@ export function App() {
   const [health, setHealth] = useState<AgentHealth | null>(null);
   const [token, setToken] = useState<string>("");
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string>("");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -196,6 +201,65 @@ export function App() {
     }
   }, []);
 
+  const SESSION_KEY = "twiggy_genie_session_token";
+
+  const applyAuthenticatedSession = useCallback(
+    async (activeToken: string, profile: UserProfile) => {
+      localStorage.setItem(SESSION_KEY, activeToken);
+      setToken(activeToken);
+      setUser(profile);
+      setDraftDiet(profile.diet);
+      setDraftAllergens(profile.allergens);
+      setDraftCity(profile.city);
+      setDraftAddress(profile.address || `${profile.city} (default address)`);
+      setDraftBudget(profile.budget ? String(profile.budget) : "");
+      setPreviewOrder(null);
+      setHighValueAck(false);
+      setAuthError("");
+
+      // Redirect browser URL cleanly to /chat after login/signup.
+      if (window.location.pathname !== "/chat") {
+        window.history.replaceState({}, "", "/chat");
+      }
+
+      // Load this account's own saved chat history, cart, and orders.
+      const [, , histRes] = await Promise.all([
+        refreshCart(activeToken),
+        refreshOrders(activeToken),
+        fetchChatHistory(activeToken).catch(() => ({ success: true, count: 0, data: [] })),
+      ]);
+
+      const loadedMessages: ChatMessage[] = (histRes.data ?? []).map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        toolCalls: m.toolCalls ?? [],
+      }));
+      setMessages(loadedMessages);
+      setToolHistory(
+        loadedMessages
+          .flatMap((m) => m.toolCalls)
+          .reverse()
+      );
+    },
+    [refreshCart, refreshOrders]
+  );
+
+  const handleLogout = () => {
+    abortRef.current?.abort();
+    localStorage.removeItem(SESSION_KEY);
+    setToken("");
+    setUser(null);
+    setCart(null);
+    setEta(null);
+    setOrders([]);
+    setMessages([]);
+    setToolHistory([]);
+    setPreviewOrder(null);
+    setShowProfileModal(false);
+    window.history.replaceState({}, "", "/login");
+  };
+
   const initSession = useCallback(
     async (profile: {
       diet: UserDiet;
@@ -206,17 +270,7 @@ export function App() {
       setAuthError("");
       try {
         const res = await createUserToken(profile);
-        setToken(res.token);
-        setUser(res.user);
-        setDraftDiet(res.user.diet);
-        setDraftAllergens(res.user.allergens);
-        setDraftCity(res.user.city);
-        setDraftBudget(res.user.budget ? String(res.user.budget) : "");
-        setPreviewOrder(null);
-        setHighValueAck(false);
-        setMessages([]);
-        setToolHistory([]);
-        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+        await applyAuthenticatedSession(res.token, res.user);
       } catch (err) {
         setAuthError(
           err instanceof Error
@@ -225,20 +279,34 @@ export function App() {
         );
       }
     },
-    [refreshCart, refreshOrders]
+    [applyAuthenticatedSession]
   );
 
+  // Restore saved account session on reload; otherwise stay on /login page.
   useEffect(() => {
     fetchHealth()
       .then(setHealth)
       .catch(() => setHealth(null));
-    void initSession({
-      diet: "veg",
-      allergens: ["peanut"],
-      city: "Bengaluru",
-      budget: 300,
-    });
-  }, [initSession]);
+
+    const savedToken = localStorage.getItem(SESSION_KEY);
+    if (!savedToken) {
+      if (window.location.pathname === "/chat") {
+        window.history.replaceState({}, "", "/login");
+      }
+      setAuthReady(true);
+      return;
+    }
+
+    fetchMe(savedToken)
+      .then(async (res) => {
+        await applyAuthenticatedSession(savedToken, res.data);
+      })
+      .catch(() => {
+        localStorage.removeItem(SESSION_KEY);
+        window.history.replaceState({}, "", "/login");
+      })
+      .finally(() => setAuthReady(true));
+  }, [applyAuthenticatedSession]);
 
   // Auto-poll live orders so the order-status simulator updates smoothly.
   useEffect(() => {
@@ -478,24 +546,11 @@ export function App() {
           city: draftCity,
           budget: Number(draftBudget) || undefined,
         });
-        setToken(res.token);
-        setUser(res.user);
-        setMessages([]);
-        setToolHistory([]);
-        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+        await applyAuthenticatedSession(res.token, res.user);
         setShowProfileModal(false);
       } else if (authMode === "login") {
         const res = await loginAccount({ email: authEmail, password: authPassword });
-        setToken(res.token);
-        setUser(res.user);
-        setDraftDiet(res.user.diet);
-        setDraftAllergens(res.user.allergens);
-        setDraftCity(res.user.city);
-        setDraftAddress(res.user.address || `${res.user.city} (default address)`);
-        setDraftBudget(res.user.budget ? String(res.user.budget) : "");
-        setMessages([]);
-        setToolHistory([]);
-        await Promise.all([refreshCart(res.token), refreshOrders(res.token)]);
+        await applyAuthenticatedSession(res.token, res.user);
         setShowProfileModal(false);
       } else {
         await initSession({
@@ -564,6 +619,27 @@ export function App() {
     2
   );
 
+  if (!authReady) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card" style={{ textAlign: "center" }}>
+          <div className="brand-mark" style={{ margin: "0 auto 12px" }}>T</div>
+          <p style={{ margin: 0, color: "var(--text-muted)" }}>Loading Twiggy Genie…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!token || !user) {
+    return (
+      <AuthPage
+        onAuthenticated={(newToken, newUser) => {
+          void applyAuthenticatedSession(newToken, newUser);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -620,6 +696,14 @@ export function App() {
               <span className="profile-pill__edit">Switch</span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="btn btn--sm btn--outline"
+            onClick={handleLogout}
+          >
+            Log Out
+          </button>
         </div>
       </header>
 
@@ -745,7 +829,11 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn--ghost"
-                  onClick={() => setMessages([])}
+                  onClick={() => {
+                    setMessages([]);
+                    setToolHistory([]);
+                    if (token) void clearServerChatHistory(token);
+                  }}
                 >
                   Clear
                 </button>

@@ -84,6 +84,35 @@ export function fetchMe(token: string): Promise<{ success: boolean; data: UserPr
   return apiJson("/api/eval/me", { method: "GET" }, token);
 }
 
+export function fetchChatHistory(
+  token: string
+): Promise<{
+  success: boolean;
+  count: number;
+  data: {
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    toolCalls?: {
+      id: string;
+      name: string;
+      args: unknown;
+      status: "running" | "success" | "error";
+      duration_ms?: number;
+      output?: unknown;
+      timestamp: string;
+    }[];
+  }[];
+}> {
+  return apiJson("/api/chat/history", { method: "GET" }, token);
+}
+
+export function clearServerChatHistory(
+  token: string
+): Promise<{ success: boolean }> {
+  return apiJson("/api/chat/history", { method: "DELETE" }, token);
+}
+
 export function fetchCart(token: string): Promise<{ success: boolean; data: Cart }> {
   return apiJson("/cart", { method: "GET" }, token);
 }
