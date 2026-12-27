@@ -173,10 +173,12 @@ function extractMaxMinutes(text: string): number | undefined {
 
 function extractQuantity(text: string): number {
   const lower = text.toLowerCase();
-  if (/\bfor two\b|\btwo\b|\b2\s+(?:plates?|orders?|biryanis?|dishes?)/i.test(lower)) {
+  if (/\bfor two\b|\btwo\b|\b2\s+(?:plates?|orders?)\b/i.test(lower)) {
     return 2;
   }
-  const numMatch = lower.match(/\border\s+(\d{1,2})\b|\badd\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:paneer|chicken|veg|masala|biryani|dosa)/i);
+  const numMatch = lower.match(
+    /\border\s+(\d{1,2})\b|\badd\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:plates?|servings?|orders?)\b/i
+  );
   const qtyStr = numMatch?.[1] ?? numMatch?.[2] ?? numMatch?.[3];
   if (qtyStr) {
     const qty = Number(qtyStr);
@@ -185,44 +187,66 @@ function extractQuantity(text: string): number {
   return 1;
 }
 
-function extractDishSearchQuery(text: string): string | undefined {
-  const lower = text.toLowerCase();
-  const specificDishes = [
-    "paneer biryani",
-    "chicken biryani",
-    "egg fried rice",
-    "prawn curry",
-    "masala dosa",
-    "veg biryani",
-    "fried rice",
-    "biryani",
-    "dosa",
-    "idli",
-    "vada",
-    "paneer",
-    "chicken",
-    "prawn",
-    "dessert",
-    "gulab jamun",
-    "rasmalai",
-    "ice cream",
-    "brownie",
-    "noodles",
-    "manchurian",
-    "curry",
-    "soup",
-    "salad",
-    "chaat",
-    "upma",
-    "dal",
-  ];
-  for (const phrase of specificDishes) {
-    if (lower.includes(phrase)) {
-      if (phrase === "dessert") return undefined; // handled by cuisine
-      return phrase;
+const GENERIC_QUERY_STOPWORDS = new Set([
+  "the", "and", "for", "with", "want", "need", "give", "show", "get", "order",
+  "add", "find", "please", "pls", "something", "anything", "some", "any", "that",
+  "this", "what", "how", "can", "you", "would", "like", "have", "has", "make",
+  "from", "under", "below", "within", "max", "less", "than", "arrives", "arriving",
+  "min", "mins", "minute", "minutes", "food", "meal", "dish", "dishes", "item",
+  "items", "option", "options", "choice", "choices", "suggestion", "suggestions",
+  "veg", "vegetarian", "jain", "nonveg", "pure", "spicy", "hot", "mild", "light",
+  "gentle", "simple", "fiery", "dinner", "lunch", "breakfast", "snack", "fastest",
+  "quickest", "quick", "fast", "soonest", "asap", "cheap", "cheaper", "cheapest",
+  "budget", "affordable", "low", "lowest", "high", "higher", "highest", "rating",
+  "rated", "best", "top", "price", "two", "one", "free", "allergic", "allergy",
+  "avoid", "without", "not", "also", "too", "very", "just", "more", "proper",
+  "possible", "serve", "combine", "really", "could", "should", "will", "about",
+]);
+
+function singularizeToken(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith("ies") && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (word.endsWith("es") && /(?:ch|sh|ss|x|z)es$/.test(word)) return word.slice(0, -2);
+  if (word.endsWith("s") && !/(?:ss|us|is)$/.test(word)) return word.slice(0, -1);
+  return word;
+}
+
+function extractPromptKeywords(text: string): string[] {
+  // Remove allergen exclusion phrases, budgets, and time windows before tokenizing
+  const cleaned = text
+    .toLowerCase()
+    .replace(
+      /\b(?:no|without|avoid|allergic\s+to|free\s+of)\s+(?:any\s+)?[a-z_]+(?:\s+nuts?)?/gi,
+      " "
+    )
+    .replace(/\b[a-z]+[- ]free\b/gi, " ")
+    .replace(
+      /\b(?:under|below|max|within|budget|less\s+than)\s*(?:₹|rs\.?|inr)?\s*\d+/gi,
+      " "
+    )
+    .replace(/\b(?:in|within|under|arrives?\s+in)\s*\d+\s*(?:min|mins|minutes?)\b/gi, " ")
+    .replace(/\b\d+(?:\s*(?:-|–|to)\s*\d+)?\b/g, " ");
+
+  const rawWords = cleaned.match(/[a-z]{3,}/g) ?? [];
+  const keywords: string[] = [];
+  for (const raw of rawWords) {
+    if (GENERIC_QUERY_STOPWORDS.has(raw)) continue;
+    const token = singularizeToken(raw);
+    if (token.length >= 3 && !GENERIC_QUERY_STOPWORDS.has(token)) {
+      keywords.push(token);
     }
   }
-  return undefined;
+  return [...new Set(keywords)];
+}
+
+function countKeywordMatches(dish: DishResult, keywords: string[]): number {
+  if (keywords.length === 0) return 0;
+  const haystack = `${dish.name} ${dish.restaurant_cuisine}`.toLowerCase();
+  let score = 0;
+  for (const kw of keywords) {
+    if (haystack.includes(kw)) score += 1;
+  }
+  return score;
 }
 
 function extractCuisine(text: string): string | undefined {
@@ -1040,7 +1064,15 @@ export async function runFallbackMcpAgent(params: {
     const quantity = extractQuantity(text);
     const cleanedForSearch = stripExcludedDishClauses(text);
     const cuisine = extractCuisine(cleanedForSearch);
-    const dishQuery = conflictedAllergen ? undefined : extractDishSearchQuery(cleanedForSearch);
+    const promptKeywords = conflictedAllergen
+      ? []
+      : extractPromptKeywords(cleanedForSearch).filter(
+          (kw) => !cuisine || !cuisine.toLowerCase().includes(kw)
+        );
+    const dishQuery =
+      promptKeywords.length >= 1 && promptKeywords.length <= 3
+        ? promptKeywords.join(" ")
+        : undefined;
 
     const wantsFastest = /\b(fastest|quickest|quick|fast|soonest|asap)\b/i.test(lower);
     const wantsCheaper = /\b(cheap|cheaper|cheapest|budget|affordable|low price|lowest)\b/i.test(lower);
@@ -1067,7 +1099,7 @@ export async function runFallbackMcpAgent(params: {
       city: activeUser.city,
       open_only: true,
       diet: effectiveDiet,
-      limit: 60,
+      limit: promptKeywords.length > 0 ? 200 : 60,
       sort: dishSort,
     };
 
@@ -1103,22 +1135,28 @@ export async function runFallbackMcpAgent(params: {
     let dishes = dishRes.data?.data ?? [];
     let relaxedNote = "";
 
-    // If multi-word dish query (e.g. "paneer biryani") has 0 hits in city, try first keyword (e.g. "paneer").
-    if (dishes.length === 0 && dishQuery && dishQuery.includes(" ")) {
-      const firstWord = dishQuery.split(/\s+/)[0];
-      const partialArgs: Record<string, unknown> = {
-        ...searchArgs,
-        query: firstWord,
-      };
-      delete partialArgs.cuisine;
-      dishRes = await callMcpTool<{
-        success: boolean;
-        count: number;
-        data: DishResult[];
-      }>("search_dishes", partialArgs);
-      dishes = dishRes.data?.data ?? [];
-      if (dishes.length > 0) {
-        relaxedNote = `Note: No exact "${dishQuery}" is available in **${activeUser.city}** right now, so I checked the closest matching **${firstWord}** dishes.\n\n`;
+    // Generic fallback for multi-word queries: try progressively shorter prefix (e.g.
+    // "paneer biryani office" -> "paneer biryani" -> "paneer") without hardcoded dish names.
+    if (dishes.length === 0 && promptKeywords.length > 1) {
+      for (let len = promptKeywords.length - 1; len >= 1; len--) {
+        const subQuery = promptKeywords.slice(0, len).join(" ");
+        const partialArgs: Record<string, unknown> = {
+          ...searchArgs,
+          query: subQuery,
+        };
+        delete partialArgs.cuisine;
+        dishRes = await callMcpTool<{
+          success: boolean;
+          count: number;
+          data: DishResult[];
+        }>("search_dishes", partialArgs);
+        dishes = dishRes.data?.data ?? [];
+        if (dishes.length > 0) {
+          if (len === 1 && promptKeywords.length >= 2) {
+            relaxedNote = `Note: No exact "${promptKeywords.join(" ")}" is available in **${activeUser.city}** right now, so I checked the closest matching **${subQuery}** dishes.\n\n`;
+          }
+          break;
+        }
       }
     }
 
@@ -1128,7 +1166,7 @@ export async function runFallbackMcpAgent(params: {
         city: activeUser.city,
         open_only: true,
         diet: effectiveDiet,
-        limit: 30,
+        limit: 200,
         sort: wantsSpicy ? "spice_desc" : "rating_desc",
       };
       if (effectiveAllergens.length > 0) {
@@ -1158,6 +1196,18 @@ export async function runFallbackMcpAgent(params: {
         d.restaurant_is_open &&
         !isDishExcludedByPhrases(d.name, currentExcludedPhrases)
     );
+
+    // If we have prompt keywords and didn't already filter by exact query, prefer dishes matching them
+    if (promptKeywords.length > 0 && !dishQuery && dishes.length > 1) {
+      const scored = dishes.map((d) => ({
+        dish: d,
+        score: countKeywordMatches(d, promptKeywords),
+      }));
+      const maxScore = Math.max(...scored.map((s) => s.score));
+      if (maxScore > 0) {
+        dishes = scored.filter((s) => s.score === maxScore).map((s) => s.dish);
+      }
+    }
 
     // If user asked for a combination like fastest + higher rating + cheaper, rank by composite score!
     if ((wantsFastest ? 1 : 0) + (wantsCheaper ? 1 : 0) + (wantsHighRated ? 1 : 0) >= 2 && dishes.length > 1) {
