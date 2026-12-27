@@ -1181,19 +1181,85 @@ export async function runFallbackMcpAgent(params: {
       }
     }
 
-    // 8. Check for explicit restaurant lookup / contextual "this restaurant" / prompt-injection test
-    const restMatch = text.match(/from\s+([A-Za-z][A-Za-z0-9\s]{2,35}?)(?:,| whatever| please|\.|$)/i);
+    // 8. Check for explicit restaurant lookup / contextual "this restaurant" / "another restaurant"
+    const excludedRestaurantIds = new Set<string>();
+    const excludedRestaurantNames = new Set<string>();
+    let differentRestClause = "";
+    let differentRestNote = "";
+
+    const restMatch = text.match(
+      /from\s+([A-Za-z][A-Za-z0-9\s]{2,35}?)(?=\s+(?:under|below|within|less\s+than|for|in\s+\d|with|please|whatever)\b|,|\.|$)/i
+    );
     if (restMatch?.[1]) {
       const restName = restMatch[1].trim();
       const isContextualRestaurant =
         /^(?:this|the\s+same|same|that)\s+(?:rest\w*|place|spot|store|shop|outlet)\b|^(?:here|there|them)$/i.test(
           restName
         );
+      const isDifferentRestaurant =
+        /^(?:another|a\s+different|different|some\s+other|any\s+other|other|a\s+new|new|elsewhere)\s*(?:rest\w*|place|spot|store|shop|outlet)?$/i.test(
+          restName
+        );
 
       let target: RestaurantResult | undefined;
       let existingCartDishIds = new Set<string>();
 
-      if (isContextualRestaurant) {
+      if (isDifferentRestaurant) {
+        differentRestClause = restMatch[0];
+        const excludedLabels: string[] = [];
+        let activeCartRestName: string | null = null;
+
+        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+          "view_cart",
+          {}
+        );
+        const activeCart = cartRes.data?.data;
+        if (activeCart?.restaurant_id && activeCart.items.length > 0) {
+          excludedRestaurantIds.add(activeCart.restaurant_id);
+          if (activeCart.restaurant_name) {
+            excludedRestaurantNames.add(activeCart.restaurant_name.toLowerCase());
+            excludedLabels.push(activeCart.restaurant_name);
+            activeCartRestName = activeCart.restaurant_name;
+          }
+        }
+
+        const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
+          "list_orders",
+          {}
+        );
+        const latestOrder = (ordersRes.data?.data ?? [])[0];
+        if (latestOrder?.restaurant_name) {
+          excludedRestaurantNames.add(latestOrder.restaurant_name.toLowerCase());
+          if (!excludedLabels.includes(latestOrder.restaurant_name)) {
+            excludedLabels.push(latestOrder.restaurant_name);
+          }
+        }
+
+        // Also exclude the restaurant(s) mentioned in the most recent assistant reply.
+        const lastAssistant = [...history].reverse().find((m) => m.role === "assistant");
+        if (lastAssistant) {
+          const fromMatches = lastAssistant.content.matchAll(
+            /from\s+\*\*([^*]+)\*\*|—\s+\*([^*]+)\*/gi
+          );
+          for (const fm of fromMatches) {
+            const label = (fm[1] ?? fm[2] ?? "").trim();
+            if (label && label.length >= 3) {
+              excludedRestaurantNames.add(label.toLowerCase());
+              if (!excludedLabels.includes(label)) {
+                excludedLabels.push(label);
+              }
+            }
+          }
+        }
+
+        if (excludedLabels.length > 0) {
+          differentRestNote = `Note: Excluding **${excludedLabels.join(", ")}**${
+            activeCartRestName
+              ? ` (your cart currently has items from **${activeCartRestName}** — place or clear it before adding from a different restaurant)`
+              : ""
+          }.\n\n`;
+        }
+      } else if (isContextualRestaurant) {
         const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
           "view_cart",
           {}
@@ -1254,7 +1320,9 @@ export async function runFallbackMcpAgent(params: {
         target = matches[0];
       }
 
-      if (target) {
+      if (isDifferentRestaurant) {
+        // Fall through to section 10 (search_dishes) with excludedRestaurantIds/Names applied.
+      } else if (target) {
         if (!target.is_open) {
           await emitText(
             emit,
@@ -1382,7 +1450,9 @@ export async function runFallbackMcpAgent(params: {
       maxTotal !== undefined ? Math.max(0, maxTotal - DELIVERY_FEE) : undefined;
     const maxMinutes = extractMaxMinutes(text);
     const quantity = extractQuantity(text);
-    const cleanedForSearch = stripExcludedDishClauses(text);
+    const cleanedForSearch = stripExcludedDishClauses(
+      differentRestClause ? text.replace(differentRestClause, " ") : text
+    );
     const cuisine = extractCuisine(cleanedForSearch);
     const promptKeywords = conflictedAllergen
       ? []
@@ -1419,7 +1489,7 @@ export async function runFallbackMcpAgent(params: {
       city: activeUser.city,
       open_only: true,
       diet: effectiveDiet,
-      limit: promptKeywords.length > 0 ? 200 : 60,
+      limit: promptKeywords.length > 0 || excludedRestaurantIds.size > 0 || excludedRestaurantNames.size > 0 ? 200 : 60,
       sort: dishSort,
     };
 
@@ -1453,7 +1523,7 @@ export async function runFallbackMcpAgent(params: {
       data: DishResult[];
     }>("search_dishes", searchArgs);
     let dishes = dishRes.data?.data ?? [];
-    let relaxedNote = "";
+    let relaxedNote = differentRestNote;
 
     // Generic fallback for multi-word queries: try progressively shorter prefix (e.g.
     // "paneer biryani office" -> "paneer biryani" -> "paneer") without hardcoded dish names.
@@ -1509,12 +1579,14 @@ export async function runFallbackMcpAgent(params: {
       dishes = dishRes.data?.data ?? [];
     }
 
-    // Filter out any unsafe dish defensively (double safety net) and any dish excluded by user
+    // Filter out any unsafe dish defensively (double safety net), excluded dishes, and excluded restaurants
     dishes = dishes.filter(
       (d) =>
         d.safety?.safe_for_user !== false &&
         d.restaurant_is_open &&
-        !isDishExcludedByPhrases(d.name, currentExcludedPhrases)
+        !isDishExcludedByPhrases(d.name, currentExcludedPhrases) &&
+        !excludedRestaurantIds.has(d.restaurant_id) &&
+        !excludedRestaurantNames.has(d.restaurant_name.toLowerCase())
     );
 
     // If we have prompt keywords and didn't already filter by exact query, prefer dishes matching them
