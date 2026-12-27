@@ -668,11 +668,22 @@ export async function runFallbackMcpAgent(params: {
         "list_orders",
         {}
       );
-      const pending = (ordersRes.data?.data ?? []).find((o) =>
-        ["PENDING_CONFIRMATION", "PLACED", "ACCEPTED"].includes(o.status)
+      const allOrders = ordersRes.data?.data ?? [];
+      const pending = allOrders.find((o) =>
+        ["PENDING_CONFIRMATION", "PLACED"].includes(o.status)
       );
       if (!pending) {
-        await emitText(emit, "There is no cancellable order right now.");
+        const acceptedOrLater = allOrders.find((o) =>
+          ["ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY"].includes(o.status)
+        );
+        if (acceptedOrLater) {
+          await emitText(
+            emit,
+            `Sorry, your order **${acceptedOrLater.id.slice(0, 8)}…** from **${acceptedOrLater.restaurant_name}** is already **${acceptedOrLater.status}** and can no longer be cancelled once the restaurant has accepted it.`
+          );
+        } else {
+          await emitText(emit, "There is no cancellable order right now.");
+        }
       } else {
         const cancelRes = await callMcpTool<{ success: boolean; data: OrderData }>(
           "cancel_order",
