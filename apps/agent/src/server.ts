@@ -311,6 +311,20 @@ app.post("/chat", async (req: Request, res: Response) => {
   const history =
     storedHistory.length >= clientHistory.length ? storedHistory : clientHistory;
 
+  // Persist the user message IMMEDIATELY so a page refresh or network drop never loses an in-flight prompt.
+  try {
+    await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ role: "user", content: message }),
+    });
+  } catch (saveErr) {
+    console.warn("Failed to persist incoming user message:", saveErr);
+  }
+
   // Configure SSE response headers.
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -550,34 +564,6 @@ app.post("/chat", async (req: Request, res: Response) => {
       });
     }
 
-    // Persist both user prompt and assistant reply (+ tool trace) to the authenticated user's account history.
-    try {
-      await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ role: "user", content: message }),
-      });
-      if (fullAssistantReply.trim()) {
-        await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            role: "assistant",
-            content: fullAssistantReply,
-            toolCalls: [...capturedTools.values()],
-          }),
-        });
-      }
-    } catch (saveErr) {
-      console.warn("Failed to persist chat history:", saveErr);
-    }
-
     emit({ type: "done", data: { mode: llm.mode, provider: llm.provider } });
   } catch (error) {
     console.error("Agent /chat error:", error);
@@ -590,6 +576,25 @@ app.post("/chat", async (req: Request, res: Response) => {
     });
     emit({ type: "done", data: { mode: llm.mode, provider: llm.provider, error: true } });
   } finally {
+    // Always persist the assistant reply (+ tool trace) even if the browser disconnected mid-stream.
+    if (fullAssistantReply.trim()) {
+      try {
+        await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            role: "assistant",
+            content: fullAssistantReply,
+            toolCalls: [...capturedTools.values()],
+          }),
+        });
+      } catch (saveErr) {
+        console.warn("Failed to persist assistant reply:", saveErr);
+      }
+    }
     if (!res.writableEnded) {
       res.end();
     }
