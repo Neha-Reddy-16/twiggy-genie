@@ -663,6 +663,7 @@ function createMcpServer(userToken: string) {
       },
       outputSchema: {
         success: z.boolean(),
+        message: z.string(),
         data: cartOutputSchema,
       },
     },

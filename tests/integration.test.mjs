@@ -82,6 +82,7 @@ console.log("=== Twiggy Genie End-to-End Integration Tests ===");
 let userAToken = "";
 let userBToken = "";
 let userASessionId = "";
+let addToCartOutputSchema;
 let cartId = "";
 let orderId = "";
 
@@ -446,6 +447,7 @@ await test("MCP server initializes authenticated session & lists all 23 tools (i
 
   const list = await mcpRpc("tools/list", {}, { token: userAToken, sessionId: userASessionId });
   assert.equal(list.status, 200);
+  addToCartOutputSchema = list.body.result.tools.find((tool) => tool.name === "add_to_cart")?.outputSchema;
   const names = list.body.result.tools.map((t) => t.name);
   for (const required of [
     "search_restaurants",
@@ -518,6 +520,14 @@ await test("MCP get_menu R001 and add_to_cart D0001 work with safety metadata", 
   const cartData = parseMcpToolPayload(addRes.body);
   assert.equal(cartData.success, true);
   assert.equal(cartData.data.items[0].dish_id, "D0001");
+  assert.equal(cartData.message, "Item added to cart");
+  assert.deepEqual(addRes.body.result.structuredContent, cartData);
+  assert.equal(addToCartOutputSchema?.properties?.message?.type, "string");
+  assert.deepEqual(
+    Object.keys(cartData).filter((key) => !Object.hasOwn(addToCartOutputSchema.properties, key)),
+    [],
+    "Successful add_to_cart must return only fields declared in its MCP output schema"
+  );
 });
 
 await test("Agent /health shows upstream API and MCP connected", async () => {
