@@ -482,6 +482,83 @@ export async function runFallbackMcpAgent(params: {
       return;
     }
 
+    // 5b. Direct dish ID selection (e.g. "d1066", "add D1066", "order 2 d1066")
+    // or option number reference from the previous assistant message (e.g. "option 5", "#3")
+    const directDishMatch = text.match(
+      /^(?:please\s+)?(?:add|order|select|pick|choose|get|want|give me)?\s*(?:(\d{1,2})\s*[x×]?\s*)?(?:dish\s+)?(d\d{4})\b[.!?]*$/i
+    );
+    const optionRefMatch = text.match(
+      /^(?:please\s+)?(?:add|order|select|pick|choose|option|#)\s*(?:number\s*)?(\d{1,2})[.!?]*$/i
+    );
+
+    let selectedDishId: string | undefined;
+    let selectedQty = 1;
+
+    if (directDishMatch?.[2]) {
+      selectedDishId = directDishMatch[2].toUpperCase();
+      selectedQty = directDishMatch[1] ? Math.max(1, Math.min(50, Number(directDishMatch[1]))) : 1;
+    } else if (optionRefMatch?.[1]) {
+      const idx = Number(optionRefMatch[1]);
+      const lastAssistant = [...history].reverse().find((m) => m.role === "assistant");
+      const idsInLastReply = lastAssistant
+        ? [...new Set(lastAssistant.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
+            s.toUpperCase()
+          )
+        : [];
+      if (idx >= 1 && idx <= idsInLastReply.length) {
+        selectedDishId = idsInLastReply[idx - 1];
+      }
+    }
+
+    if (selectedDishId) {
+      const addRes = await callMcpTool<{
+        success: boolean;
+        message?: string;
+        data?: CartData;
+      }>("add_to_cart", {
+        dish_id: selectedDishId,
+        quantity: selectedQty,
+      });
+
+      if (!addRes.ok || !addRes.data?.data) {
+        await emitText(
+          emit,
+          `⚠️ Could not add **${selectedDishId}** to your cart: ${
+            addRes.data?.message || "Dish unavailable or restricted by your profile."
+          }`
+        );
+        return;
+      }
+
+      const cart = addRes.data.data;
+      const previewRes = await callMcpTool<{
+        success: boolean;
+        message?: string;
+        data?: OrderData;
+      }>("preview_order", { cart_id: cart.id });
+
+      if (previewRes.ok && previewRes.data?.data) {
+        const o = previewRes.data.data;
+        const itemLines = o.items
+          .map((i) => `- **${i.quantity}x ${i.name}** — ₹${i.line_total}`)
+          .join("\n");
+        const hvNote = o.requires_high_value_confirmation
+          ? `\n\n⚠️ **High-value order alert:** Total (₹${o.total}) exceeds ₹${HIGH_VALUE_THRESHOLD}. Reply **"confirm high value order"** to confirm twice before placement.`
+          : `\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`;
+        await emitText(
+          emit,
+          `Added **${selectedQty}x ${selectedDishId}** from **${o.restaurant_name}** and created an **order preview** (not placed yet):\n${itemLines}\n\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${hvNote}`
+        );
+        return;
+      }
+
+      await emitText(
+        emit,
+        `Added **${selectedQty}x ${selectedDishId}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**). Would you like me to create an order preview?`
+      );
+      return;
+    }
+
     // 6. Explicit confirm / place order intent (ONLY when a pending order exists!)
     if (
       /^(yes|confirm|place it|place order|go ahead|yes,? confirm|yes,? place)/i.test(lower) ||
@@ -752,12 +829,33 @@ export async function runFallbackMcpAgent(params: {
     const cuisine = extractCuisine(text);
     const dishQuery = conflictedAllergen ? undefined : extractDishSearchQuery(text);
 
+    const wantsFastest = /\b(fastest|quickest|quick|fast|soonest|asap)\b/i.test(lower);
+    const wantsCheaper = /\b(cheap|cheaper|cheapest|budget|affordable|low price|lowest)\b/i.test(lower);
+    const wantsHighRated = /\b(high(?:er|est)?\s+rat|best\s+rat|top\s+rat|rating)\b/i.test(lower);
+
+    // Parse requested number of options (e.g., "5-10 options" -> 10, "8 options" -> 8, default 5)
+    const rangeMatch = lower.match(/\b(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s*(?:options?|dishes?|items?|suggestions?|choices?)\b/i);
+    const singleCountMatch = lower.match(/\b(\d{1,2})\s*(?:options?|dishes?|items?|suggestions?|choices?)\b/i);
+    const requestedCount = rangeMatch?.[2]
+      ? Math.max(1, Math.min(10, Number(rangeMatch[2])))
+      : singleCountMatch?.[1]
+      ? Math.max(1, Math.min(10, Number(singleCountMatch[1])))
+      : 5;
+
+    const dishSort = wantsSpicy
+      ? "spice_desc"
+      : wantsFastest && !wantsCheaper && !wantsHighRated
+      ? "prep_asc"
+      : wantsCheaper || maxTotal
+      ? "price_asc"
+      : "rating_desc";
+
     const searchArgs: Record<string, unknown> = {
       city: activeUser.city,
       open_only: true,
       diet: effectiveDiet,
-      limit: 40,
-      sort: wantsSpicy ? "spice_desc" : maxTotal ? "price_asc" : "rating_desc",
+      limit: 60,
+      sort: dishSort,
     };
 
     if (effectiveAllergens.length > 0) {
@@ -843,9 +941,29 @@ export async function runFallbackMcpAgent(params: {
     // Filter out any unsafe dish defensively (double safety net)
     dishes = dishes.filter((d) => d.safety?.safe_for_user !== false && d.restaurant_is_open);
 
-    // Check ETA for top candidates when user requested a time constraint
+    // If user asked for a combination like fastest + higher rating + cheaper, rank by composite score!
+    if ((wantsFastest ? 1 : 0) + (wantsCheaper ? 1 : 0) + (wantsHighRated ? 1 : 0) >= 2 && dishes.length > 1) {
+      const minP = Math.min(...dishes.map((d) => d.price));
+      const maxP = Math.max(...dishes.map((d) => d.price));
+      const minPrep = Math.min(...dishes.map((d) => d.prep_minutes));
+      const maxPrep = Math.max(...dishes.map((d) => d.prep_minutes));
+      const minR = Math.min(...dishes.map((d) => d.rating));
+      const maxR = Math.max(...dishes.map((d) => d.rating));
+
+      dishes.sort((a, b) => {
+        const score = (d: DishResult) => {
+          const pScore = wantsCheaper && maxP > minP ? 1 - (d.price - minP) / (maxP - minP) : 0;
+          const tScore = wantsFastest && maxPrep > minPrep ? 1 - (d.prep_minutes - minPrep) / (maxPrep - minPrep) : 0;
+          const rScore = wantsHighRated && maxR > minR ? (d.rating - minR) / (maxR - minR) : 0;
+          return pScore + tScore + rScore;
+        };
+        return score(b) - score(a);
+      });
+    }
+
+    // Check ETA for top candidates (honoring requestedCount up to 10)
     const verifiedOptions: { dish: DishResult; eta?: EtaData }[] = [];
-    for (const dish of dishes.slice(0, maxMinutes ? 8 : 5)) {
+    for (const dish of dishes.slice(0, maxMinutes ? Math.max(requestedCount + 4, 10) : requestedCount)) {
       const etaRes = await callMcpTool<{ success: boolean; data: EtaData }>(
         "calculate_eta",
         {
@@ -864,7 +982,7 @@ export async function runFallbackMcpAgent(params: {
         continue;
       }
       verifiedOptions.push({ dish, eta });
-      if (verifiedOptions.length >= 5) break;
+      if (verifiedOptions.length >= requestedCount) break;
     }
 
     // Handle conflicted allergen refusal clearly + safe alternatives!
