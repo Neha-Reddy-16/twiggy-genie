@@ -22,6 +22,7 @@ import {
   updateProfile,
 } from "./api";
 import { AuthPage } from "./components/AuthPage";
+import { BrowsePanel } from "./components/BrowsePanel";
 import { MarkdownText } from "./components/MarkdownText";
 import { ToolCallCard } from "./components/ToolCallCard";
 import type {
@@ -150,7 +151,7 @@ export function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [toolHistory, setToolHistory] = useState<ToolCallLog[]>([]);
 
-  const [rightTab, setRightTab] = useState<"cart" | "orders" | "mcp">("cart");
+  const [rightTab, setRightTab] = useState<"browse" | "cart" | "orders" | "mcp">("browse");
   const [panelError, setPanelError] = useState<string>("");
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
   const [highValueAck, setHighValueAck] = useState(false);
@@ -854,7 +855,17 @@ export function App() {
 
         {/* Live Cart / Orders / MCP Side Panel */}
         <aside className="side-panel">
-          <div className="tabs">
+          <div className="tabs tabs--4">
+            <button
+              type="button"
+              className={`tab ${rightTab === "browse" ? "tab--active" : ""}`}
+              onClick={() => {
+                setPanelError("");
+                setRightTab("browse");
+              }}
+            >
+              Menu
+            </button>
             <button
               type="button"
               className={`tab ${rightTab === "cart" ? "tab--active" : ""}`}
@@ -892,6 +903,24 @@ export function App() {
           {panelError && <div className="panel-error">{panelError}</div>}
 
           <div className="side-panel__body">
+            {rightTab === "browse" && (
+              <BrowsePanel
+                token={token}
+                user={user}
+                cart={cart}
+                onCartUpdated={(updated) => {
+                  setCart(updated);
+                  setPreviewOrder(null);
+                  if (updated.items.length > 0) {
+                    fetchCartEta(token, updated.id)
+                      .then((etaRes) => setEta(etaRes.data))
+                      .catch(() => setEta(null));
+                  }
+                }}
+                onError={setPanelError}
+              />
+            )}
+
             {rightTab === "cart" && (
               <>
                 {!cart || cart.items.length === 0 ? (

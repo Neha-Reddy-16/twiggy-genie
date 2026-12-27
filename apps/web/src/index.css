@@ -691,6 +691,10 @@ textarea {
   flex-shrink: 0;
 }
 
+.tabs--4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .tab {
   padding: 12px 8px;
   border: none;
@@ -1353,4 +1357,148 @@ textarea {
   flex: 1;
   height: 1px;
   background: var(--border);
+}
+
+/* Browse Restaurants & Menus */
+.browse-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.browse-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.browse-search,
+.browse-select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.browse-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.browse-select {
+  flex: 1;
+}
+
+.browse-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.browse-toggle--compact {
+  white-space: nowrap;
+}
+
+.browse-back {
+  align-self: flex-start;
+  padding-left: 0;
+}
+
+.browse-rest-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.browse-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rest-card {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.rest-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rest-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.rest-card__name {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.rest-card__meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.open-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.open-badge--open {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.open-badge--closed {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.menu-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+}
+
+.menu-item--unsafe {
+  opacity: 0.72;
+  border-color: #fecaca;
+}
+
+.menu-item__foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.unsafe-note {
+  font-size: 11px;
+  color: var(--red);
+  font-weight: 600;
 }
