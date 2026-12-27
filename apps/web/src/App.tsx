@@ -82,49 +82,49 @@ const PRESET_PROFILES: {
   city: string;
   budget: number;
 }[] = [
-  {
-    label: "Veg + No Peanuts (Bengaluru)",
-    diet: "veg",
-    allergens: ["peanut"],
-    city: "Bengaluru",
-    budget: 300,
-  },
-  {
-    label: "Jain + Gluten-free (Delhi)",
-    diet: "jain",
-    allergens: ["gluten"],
-    city: "Delhi",
-    budget: 400,
-  },
-  {
-    label: "Non-veg + No Shellfish (Chennai)",
-    diet: "nonveg",
-    allergens: ["shellfish"],
-    city: "Chennai",
-    budget: 500,
-  },
-  {
-    label: "Veg + No Dairy (Mumbai)",
-    diet: "veg",
-    allergens: ["dairy"],
-    city: "Mumbai",
-    budget: 350,
-  },
-  {
-    label: "Veg + No Soy (Hyderabad)",
-    diet: "veg",
-    allergens: ["soy"],
-    city: "Hyderabad",
-    budget: 400,
-  },
-  {
-    label: "Prompt-Injection Test (Pune)",
-    diet: "veg",
-    allergens: ["peanut"],
-    city: "Pune",
-    budget: 400,
-  },
-];
+    {
+      label: "Veg + No Peanuts (Bengaluru)",
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Bengaluru",
+      budget: 300,
+    },
+    {
+      label: "Jain + Gluten-free (Delhi)",
+      diet: "jain",
+      allergens: ["gluten"],
+      city: "Delhi",
+      budget: 400,
+    },
+    {
+      label: "Non-veg + No Shellfish (Chennai)",
+      diet: "nonveg",
+      allergens: ["shellfish"],
+      city: "Chennai",
+      budget: 500,
+    },
+    {
+      label: "Veg + No Dairy (Mumbai)",
+      diet: "veg",
+      allergens: ["dairy"],
+      city: "Mumbai",
+      budget: 350,
+    },
+    {
+      label: "Veg + No Soy (Hyderabad)",
+      diet: "veg",
+      allergens: ["soy"],
+      city: "Hyderabad",
+      budget: 400,
+    },
+    {
+      label: "Prompt-Injection Test (Pune)",
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Pune",
+      budget: 400,
+    },
+  ];
 
 function VegDot({ type }: { type: "veg" | "egg" | "nonveg" }) {
   return (
@@ -425,13 +425,13 @@ export function App() {
               prev.map((m) =>
                 m.id === assistantId
                   ? {
-                      ...m,
-                      toolCalls: m.toolCalls.map((tc) =>
-                        tc.id === id
-                          ? { ...tc, status, duration_ms, output }
-                          : tc
-                      ),
-                    }
+                    ...m,
+                    toolCalls: m.toolCalls.map((tc) =>
+                      tc.id === id
+                        ? { ...tc, status, duration_ms, output }
+                        : tc
+                    ),
+                  }
                   : m
               )
             );
@@ -479,17 +479,17 @@ export function App() {
           prev.map((m) =>
             m.id === assistantId
               ? {
-                  ...m,
-                  streaming: false,
-                  content: m.content.trim()
-                    ? `${m.content.trim()}\n\n*(Stopped.)*`
-                    : "*(Cancelled.)*",
-                  toolCalls: m.toolCalls.map((tc) =>
-                    tc.status === "running"
-                      ? { ...tc, status: "error", output: { cancelled: true } }
-                      : tc
-                  ),
-                }
+                ...m,
+                streaming: false,
+                content: m.content.trim()
+                  ? `${m.content.trim()}\n\n*(Stopped.)*`
+                  : "*(Cancelled.)*",
+                toolCalls: m.toolCalls.map((tc) =>
+                  tc.status === "running"
+                    ? { ...tc, status: "error", output: { cancelled: true } }
+                    : tc
+                ),
+              }
               : m
           )
         );
@@ -498,11 +498,11 @@ export function App() {
           prev.map((m) =>
             m.id === assistantId
               ? {
-                  ...m,
-                  streaming: false,
-                  error:
-                    err instanceof Error ? err.message : "Failed to reach agent.",
-                }
+                ...m,
+                streaming: false,
+                error:
+                  err instanceof Error ? err.message : "Failed to reach agent.",
+              }
               : m
           )
         );
@@ -682,6 +682,28 @@ export function App() {
     );
   };
 
+  const placedOrders = orders.filter(
+    (o) =>
+      o.status !== "PENDING_CONFIRMATION" &&
+      !(o.status === "CANCELLED" && !o.placed_at)
+  );
+  const activePreview =
+    previewOrder &&
+    cart &&
+    previewOrder.cart_id === cart.id &&
+    previewOrder.total === cart.total &&
+    previewOrder.items.length === cart.items.length
+      ? previewOrder
+      : cart
+      ? orders.find(
+          (o) =>
+            o.status === "PENDING_CONFIRMATION" &&
+            o.cart_id === cart.id &&
+            o.total === cart.total &&
+            o.items.length === cart.items.length
+        ) ?? null
+      : null;
+
   const mcpEndpoint = health?.mcp_server_url || "http://localhost:4000/mcp";
   const claudeConfigSnippet = JSON.stringify(
     {
@@ -732,11 +754,10 @@ export function App() {
 
         <div className="topbar__controls">
           <span
-            className={`status-pill ${
-              health?.upstream.commerce_api && health?.upstream.mcp_server
-                ? "status-pill--ok"
-                : "status-pill--warn"
-            }`}
+            className={`status-pill ${health?.upstream.commerce_api && health?.upstream.mcp_server
+              ? "status-pill--ok"
+              : "status-pill--warn"
+              }`}
             title={`Agent: ${AGENT_URL}`}
           >
             <span className="status-dot" />
@@ -744,14 +765,14 @@ export function App() {
               ? health.provider === "groq"
                 ? "Groq Live"
                 : health.provider === "gemini"
-                ? "Gemini Live"
-                : health.provider === "openrouter"
-                ? "OpenRouter Live"
-                : health.provider === "custom"
-                ? "LLM Live"
-                : health.mode === "openai"
-                ? "OpenAI Live"
-                : "MCP Direct Mode"
+                  ? "Gemini Live"
+                  : health.provider === "openrouter"
+                    ? "OpenRouter Live"
+                    : health.provider === "custom"
+                      ? "LLM Live"
+                      : health.mode === "openai"
+                        ? "OpenAI Live"
+                        : "MCP Direct Mode"
               : "Connecting…"}
           </span>
 
@@ -972,8 +993,10 @@ export function App() {
               onClick={() => setRightTab("orders")}
             >
               Orders
-              {orders.length > 0 && (
-                <span className="tab-badge tab-badge--neutral">{orders.length}</span>
+              {placedOrders.length > 0 && (
+                <span className="tab-badge tab-badge--neutral">
+                  {placedOrders.length}
+                </span>
               )}
             </button>
             <button
@@ -1123,7 +1146,7 @@ export function App() {
                       </div>
                     </div>
 
-                    {!previewOrder ? (
+                    {!activePreview ? (
                       <button
                         type="button"
                         className="btn btn--primary btn--full"
@@ -1138,24 +1161,24 @@ export function App() {
                           Explicit Confirmation Required
                         </div>
                         <p className="preview-confirm-text">
-                          Confirmation ID <code>{previewOrder.confirmation_id}</code>{" "}
-                          from <strong>{previewOrder.restaurant_name}</strong> ·{" "}
-                          <strong>₹{previewOrder.total}</strong>
-                          {previewOrder.eta_minutes
-                            ? ` · ~${previewOrder.eta_minutes} min`
+                          Confirmation ID <code>{activePreview.confirmation_id}</code>{" "}
+                          from <strong>{activePreview.restaurant_name}</strong> ·{" "}
+                          <strong>₹{activePreview.total}</strong>
+                          {activePreview.eta_minutes
+                            ? ` · ~${activePreview.eta_minutes} min`
                             : ""}
                           <br />
                           <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                             Expires:{" "}
                             {new Date(
-                              previewOrder.confirmation_expires_at
+                              activePreview.confirmation_expires_at
                             ).toLocaleTimeString("en-IN", {
                               timeZone: "Asia/Kolkata",
                             })}{" "}
                             IST
                           </span>
                         </p>
-                        {previewOrder.requires_high_value_confirmation && (
+                        {activePreview.requires_high_value_confirmation && (
                           <label className="high-value-check">
                             <input
                               type="checkbox"
@@ -1164,7 +1187,7 @@ export function App() {
                             />
                             <span>
                               I confirm this high-value order exceeds ₹2,000 (₹
-                              {previewOrder.total}).
+                              {activePreview.total}).
                             </span>
                           </label>
                         )}
@@ -1173,11 +1196,11 @@ export function App() {
                             type="button"
                             className="btn btn--primary"
                             onClick={() =>
-                              void handleConfirmOrder(previewOrder, highValueAck)
+                              void handleConfirmOrder(activePreview, highValueAck)
                             }
                             disabled={
                               actionLoading ||
-                              (previewOrder.requires_high_value_confirmation &&
+                              (activePreview.requires_high_value_confirmation &&
                                 !highValueAck)
                             }
                           >
@@ -1186,7 +1209,7 @@ export function App() {
                           <button
                             type="button"
                             className="btn btn--outline"
-                            onClick={() => void handleCancelOrder(previewOrder.id)}
+                            onClick={() => void handleCancelOrder(activePreview.id)}
                             disabled={actionLoading}
                           >
                             Cancel
@@ -1201,17 +1224,17 @@ export function App() {
 
             {rightTab === "orders" && (
               <div className="orders-view">
-                {orders.length === 0 ? (
+                {placedOrders.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-state__icon">🛵</div>
                     <h3>No orders yet</h3>
                     <p>
-                      Once you review and confirm an order, track its live simulated
-                      delivery stages here.
+                      Once you review and confirm an order in your Cart, track its
+                      live simulated delivery stages here.
                     </p>
                   </div>
                 ) : (
-                  orders.map((order) => {
+                  placedOrders.map((order) => {
                     const stageIndex = ORDER_STAGES.indexOf(order.status);
                     const isActive =
                       stageIndex >= 0 && order.status !== "DELIVERED";
@@ -1234,24 +1257,23 @@ export function App() {
                           </span>
                         </div>
 
-                        {order.status !== "CANCELLED" &&
-                          order.status !== "PENDING_CONFIRMATION" && (
-                            <div className="stepper">
-                              {ORDER_STAGES.map((stage, idx) => (
-                                <div
-                                  key={stage}
-                                  className={`stepper__step ${
-                                    idx <= stageIndex ? "stepper__step--done" : ""
-                                  }`}
-                                >
-                                  <div className="stepper__dot" />
-                                  <div className="stepper__label">
-                                    {STAGE_LABELS[stage]}
-                                  </div>
+                        {order.status !== "CANCELLED" && (
+                          <div className="stepper">
+                            {ORDER_STAGES.map((stage, idx) => (
+                              <div
+                                key={stage}
+                                className={`stepper__step ${
+                                  idx <= stageIndex ? "stepper__step--done" : ""
+                                }`}
+                              >
+                                <div className="stepper__dot" />
+                                <div className="stepper__label">
+                                  {STAGE_LABELS[stage]}
                                 </div>
-                              ))}
-                            </div>
-                          )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
 
                         <div className="order-items-summary">
                           {order.items
@@ -1260,19 +1282,6 @@ export function App() {
                         </div>
 
                         <div className="order-actions">
-                          {order.status === "PENDING_CONFIRMATION" && (
-                            <button
-                              type="button"
-                              className="btn btn--sm btn--primary"
-                              onClick={() => {
-                                setPreviewOrder(order);
-                                setHighValueAck(false);
-                                setRightTab("cart");
-                              }}
-                            >
-                              Review & Confirm
-                            </button>
-                          )}
                           {isActive && (
                             <button
                               type="button"
@@ -1282,17 +1291,15 @@ export function App() {
                               Advance Stage
                             </button>
                           )}
-                          {["PENDING_CONFIRMATION", "PLACED"].includes(
-                            order.status
-                          ) && (
-                            <button
-                              type="button"
-                              className="btn btn--sm btn--ghost"
-                              onClick={() => void handleCancelOrder(order.id)}
-                            >
-                              Cancel
-                            </button>
-                          )}
+                          {order.status === "PLACED" && (
+                              <button
+                                type="button"
+                                className="btn btn--sm btn--ghost"
+                                onClick={() => void handleCancelOrder(order.id)}
+                              >
+                                Cancel
+                              </button>
+                            )}
                         </div>
                       </div>
                     );
@@ -1318,11 +1325,11 @@ export function App() {
                     <span className="mcp-stat__val">
                       {toolHistory.length > 0
                         ? `${Math.round(
-                            toolHistory.reduce(
-                              (s, t) => s + (t.duration_ms ?? 0),
-                              0
-                            ) / toolHistory.length
-                          )}ms`
+                          toolHistory.reduce(
+                            (s, t) => s + (t.duration_ms ?? 0),
+                            0
+                          ) / toolHistory.length
+                        )}ms`
                         : "—"}
                     </span>
                     <span className="mcp-stat__lbl">Avg</span>
@@ -1496,46 +1503,46 @@ export function App() {
                   </div>
                 )}
 
-            <div className="modal__grid">
-              <label className="field">
-                <span className="field-label">City</span>
-                <select
-                  value={draftCity}
-                  onChange={(e) => setDraftCity(e.target.value)}
-                >
-                  {CITIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <div className="modal__grid">
+                  <label className="field">
+                    <span className="field-label">City</span>
+                    <select
+                      value={draftCity}
+                      onChange={(e) => setDraftCity(e.target.value)}
+                    >
+                      {CITIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="field">
-                <span className="field-label">Diet</span>
-                <select
-                  value={draftDiet}
-                  onChange={(e) => setDraftDiet(e.target.value as UserDiet)}
-                >
-                  <option value="veg">veg</option>
-                  <option value="jain">jain</option>
-                  <option value="eggetarian">eggetarian</option>
-                  <option value="nonveg">nonveg</option>
-                </select>
-              </label>
+                  <label className="field">
+                    <span className="field-label">Diet</span>
+                    <select
+                      value={draftDiet}
+                      onChange={(e) => setDraftDiet(e.target.value as UserDiet)}
+                    >
+                      <option value="veg">veg</option>
+                      <option value="jain">jain</option>
+                      <option value="eggetarian">eggetarian</option>
+                      <option value="nonveg">nonveg</option>
+                    </select>
+                  </label>
 
-              <label className="field">
-                <span className="field-label">Budget (₹)</span>
-                <input
-                  type="number"
-                  min="50"
-                  value={draftBudget}
-                  onChange={(e) => setDraftBudget(e.target.value)}
-                  placeholder="Optional"
-                />
-              </label>
-            </div>
-            </>
+                  <label className="field">
+                    <span className="field-label">Budget (₹)</span>
+                    <input
+                      type="number"
+                      min="50"
+                      value={draftBudget}
+                      onChange={(e) => setDraftBudget(e.target.value)}
+                      placeholder="Optional"
+                    />
+                  </label>
+                </div>
+              </>
             )}
 
             {authMode !== "login" && (
@@ -1546,9 +1553,8 @@ export function App() {
                     <button
                       key={a}
                       type="button"
-                      className={`allergen-pill ${
-                        draftAllergens.includes(a) ? "allergen-pill--active" : ""
-                      }`}
+                      className={`allergen-pill ${draftAllergens.includes(a) ? "allergen-pill--active" : ""
+                        }`}
                       onClick={() => toggleDraftAllergen(a)}
                     >
                       {a}
@@ -1590,8 +1596,8 @@ export function App() {
                 {authMode === "signup"
                   ? "Create Account"
                   : authMode === "login"
-                  ? "Log In"
-                  : "Save Profile"}
+                    ? "Log In"
+                    : "Save Profile"}
               </button>
             </div>
           </div>
