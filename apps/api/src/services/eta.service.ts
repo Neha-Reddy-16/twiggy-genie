@@ -12,7 +12,22 @@ export interface ETAResult {
   travel_minutes: number;
   total_eta_minutes: number;
   estimated_delivery_at: string;
+  estimated_delivery_at_ist: string;
   estimated_from_city_center: boolean;
+}
+
+export function formatIst(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  })} IST`;
 }
 
 export interface Coordinates {
@@ -85,6 +100,10 @@ export function calculateETAForRestaurant(
   const travelMinutes = calculateTravelTime(distanceKm);
   const totalEtaMinutes = preparationMinutes + travelMinutes;
 
+  const estimatedDeliveryAt = new Date(
+    Date.now() + totalEtaMinutes * 60 * 1000
+  ).toISOString();
+
   return {
     restaurant_id: restaurant.id,
     restaurant_name: restaurant.name,
@@ -92,9 +111,8 @@ export function calculateETAForRestaurant(
     preparation_minutes: preparationMinutes,
     travel_minutes: travelMinutes,
     total_eta_minutes: totalEtaMinutes,
-    estimated_delivery_at: new Date(
-      Date.now() + totalEtaMinutes * 60 * 1000
-    ).toISOString(),
+    estimated_delivery_at: estimatedDeliveryAt,
+    estimated_delivery_at_ist: formatIst(estimatedDeliveryAt),
     estimated_from_city_center: estimatedFromCityCenter,
   };
 }

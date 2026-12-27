@@ -6,7 +6,7 @@ import {
 } from "../config/persistence.js";
 import { clearCart, DELIVERY_FEE, getCartForUser } from "./cart.service.js";
 import { checkDishSafety, getDishById } from "./dish.service.js";
-import { calculateETA, type Coordinates } from "./eta.service.js";
+import { calculateETA, formatIst, type Coordinates } from "./eta.service.js";
 import { getRestaurantById } from "./restaurant.service.js";
 import type { UserProfile } from "./user.service.js";
 
@@ -80,6 +80,7 @@ export interface Order {
   cart_id: string;
   confirmation_id: string;
   confirmation_expires_at: string;
+  confirmation_expires_at_ist?: string;
   confirmation_used: boolean;
   restaurant_id: string;
   restaurant_name: string;
@@ -94,9 +95,11 @@ export interface Order {
   customer_coordinates: Coordinates | null;
   eta_minutes: number | null;
   estimated_delivery_at: string | null;
+  estimated_delivery_at_ist?: string | null;
   status: OrderStatus;
   status_history: StatusHistoryEntry[];
   placed_at: string | null;
+  placed_at_ist?: string | null;
   manual_stage_offset: number;
   created_at: string;
   updated_at: string;
@@ -150,7 +153,17 @@ function removePendingPreviewsForCart(
   }
 }
 
+function attachIstFields(order: Order): Order {
+  order.confirmation_expires_at_ist = formatIst(order.confirmation_expires_at);
+  order.estimated_delivery_at_ist = order.estimated_delivery_at
+    ? formatIst(order.estimated_delivery_at)
+    : null;
+  order.placed_at_ist = order.placed_at ? formatIst(order.placed_at) : null;
+  return order;
+}
+
 function applySimulatedStatus(order: Order): Order {
+  attachIstFields(order);
   if (
     order.status === "PENDING_CONFIRMATION" ||
     order.status === "CANCELLED" ||
@@ -331,6 +344,7 @@ export function createOrderPreview(
     cart_id: cart.id,
     confirmation_id: confirmationId,
     confirmation_expires_at: expiresAt,
+    confirmation_expires_at_ist: formatIst(expiresAt),
     confirmation_used: false,
     restaurant_id: validation.restaurant_id,
     restaurant_name: validation.restaurant_name,
@@ -357,6 +371,7 @@ export function createOrderPreview(
     customer_coordinates: coords ?? null,
     eta_minutes: eta?.total_eta_minutes ?? null,
     estimated_delivery_at: eta?.estimated_delivery_at ?? null,
+    estimated_delivery_at_ist: eta?.estimated_delivery_at_ist ?? null,
     status: "PENDING_CONFIRMATION",
     status_history: [
       {
@@ -434,10 +449,17 @@ function finalizePlacement(
     };
   }
 
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   order.confirmation_used = true;
   order.status = "PLACED";
   order.placed_at = now;
+  order.placed_at_ist = formatIst(now);
+  if (order.eta_minutes !== null) {
+    const est = new Date(nowMs + order.eta_minutes * 60 * 1000).toISOString();
+    order.estimated_delivery_at = est;
+    order.estimated_delivery_at_ist = formatIst(est);
+  }
   order.updated_at = now;
   order.status_history.push({
     status: "PLACED",

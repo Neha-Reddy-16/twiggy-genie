@@ -61,6 +61,9 @@ STRICT SAFETY & CORRECTNESS RULES:
 9. GROUNDING:
    - Never invent restaurants, dishes, prices, ratings, allergens, or ETAs. Cite only actual MCP tool outputs.
    - Keep responses clear, concise, and helpful with ₹ prices, spice level, veg/jain badge, allergen confirmation, and ETA.
+10. TIMEZONE (IST):
+   - Always report dates and times in Indian Standard Time (IST, UTC+05:30).
+   - Prefer the *_ist fields returned by tools (estimated_delivery_at_ist, placed_at_ist, confirmation_expires_at_ist); NEVER display a raw UTC ISO timestamp (ending in Z) as local time.
 `.trim();
 }
 
