@@ -5,8 +5,23 @@ function unescapeMarkdown(text: string): string {
 }
 
 function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+  // Handle literal <br> / <br/> tags LLMs occasionally emit inside table cells safely.
+  const lineParts = text.split(/<br\s*\/?>/i);
+  if (lineParts.length > 1) {
+    const nodes: React.ReactNode[] = [];
+    lineParts.forEach((part, idx) => {
+      if (idx > 0) nodes.push(<br key={`${keyPrefix}-br-${idx}`} />);
+      nodes.push(...renderInlineSegment(part, `${keyPrefix}-lp-${idx}`));
+    });
+    return nodes;
+  }
+  return renderInlineSegment(text, keyPrefix);
+}
+
+function renderInlineSegment(text: string, keyPrefix: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  const regex =
+    /(\*\*\*[^*]+\*\*\*|(?<!\\)\*\*[^*]+(?<!\\)\*\*|(?<!\\)\*[^*]+(?<!\\)\*|`[^`]+`|~~[^~]+~~)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -16,7 +31,13 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       parts.push(unescapeMarkdown(text.slice(lastIndex, match.index)));
     }
     const token = match[0];
-    if (token.startsWith("**") && token.endsWith("**")) {
+    if (token.startsWith("***") && token.endsWith("***")) {
+      parts.push(
+        <strong key={`${keyPrefix}-bi-${idx++}`}>
+          <em>{unescapeMarkdown(token.slice(3, -3))}</em>
+        </strong>
+      );
+    } else if (token.startsWith("**") && token.endsWith("**")) {
       parts.push(
         <strong key={`${keyPrefix}-b-${idx++}`}>
           {unescapeMarkdown(token.slice(2, -2))}
@@ -27,6 +48,12 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         <em key={`${keyPrefix}-i-${idx++}`}>
           {unescapeMarkdown(token.slice(1, -1))}
         </em>
+      );
+    } else if (token.startsWith("~~") && token.endsWith("~~")) {
+      parts.push(
+        <del key={`${keyPrefix}-s-${idx++}`}>
+          {unescapeMarkdown(token.slice(2, -2))}
+        </del>
       );
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(
@@ -58,7 +85,10 @@ function isTableSeparator(line: string): boolean {
 
 function parseTableCells(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return trimmed.split("|").map((cell) => cell.trim());
+  // Split on unescaped '|' only.
+  return trimmed
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim());
 }
 
 export function MarkdownText({ content }: { content: string }) {
@@ -73,6 +103,23 @@ export function MarkdownText({ content }: { content: string }) {
     if (!trimmed) {
       blocks.push(<div key={`sp-${i}`} className="md-spacer" />);
       i++;
+      continue;
+    }
+
+    // Fenced code block (```...```)
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      let c = i + 1;
+      while (c < lines.length && !(lines[c] ?? "").trim().startsWith("```")) {
+        codeLines.push(lines[c] ?? "");
+        c++;
+      }
+      blocks.push(
+        <pre key={`code-${i}`} className="md-code-block">
+          <code>{codeLines.join("\n")}</code>
+        </pre>
+      );
+      i = c + 1;
       continue;
     }
 
@@ -126,9 +173,9 @@ export function MarkdownText({ content }: { content: string }) {
     }
 
     // Headings
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
     if (headingMatch) {
-      const level = headingMatch[1]?.length ?? 3;
+      const level = Math.min(headingMatch[1]?.length ?? 3, 3);
       const text = headingMatch[2] ?? "";
       blocks.push(
         <div key={`hd-${i}`} className={`md-heading md-heading--h${level}`}>
@@ -139,10 +186,26 @@ export function MarkdownText({ content }: { content: string }) {
       continue;
     }
 
-    // Bullet item
+    // Blockquote
+    if (trimmed.startsWith("> ")) {
+      blocks.push(
+        <blockquote key={`q-${i}`} className="md-quote">
+          {renderInline(trimmed.slice(2), `q-${i}`)}
+        </blockquote>
+      );
+      i++;
+      continue;
+    }
+
+    // Bullet item (preserve indentation for nested lists)
+    const indentSpaces = line.match(/^(\s*)/)?.[1]?.length ?? 0;
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
       blocks.push(
-        <div key={`b-${i}`} className="md-bullet">
+        <div
+          key={`b-${i}`}
+          className="md-bullet"
+          style={indentSpaces >= 2 ? { marginLeft: Math.min(indentSpaces, 8) * 6 } : undefined}
+        >
           <span className="md-dot">•</span>
           <span>{renderInline(trimmed.slice(2), `b-${i}`)}</span>
         </div>
@@ -155,7 +218,11 @@ export function MarkdownText({ content }: { content: string }) {
     const numbered = trimmed.match(/^(\d+)\.\s+(.*)$/);
     if (numbered) {
       blocks.push(
-        <div key={`n-${i}`} className="md-numbered">
+        <div
+          key={`n-${i}`}
+          className="md-numbered"
+          style={indentSpaces >= 2 ? { marginLeft: Math.min(indentSpaces, 8) * 6 } : undefined}
+        >
           <span className="md-num">{numbered[1]}.</span>
           <span>{renderInline(numbered[2] ?? "", `n-${i}`)}</span>
         </div>

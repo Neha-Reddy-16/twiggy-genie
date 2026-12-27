@@ -437,6 +437,28 @@ textarea {
   background: var(--accent-soft);
 }
 
+.md-code-block {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #1c1917;
+  color: #f5f5f4;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.md-quote {
+  margin: 6px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
 /* Tool Calls */
 .tool-calls-group {
   margin-bottom: 12px;
