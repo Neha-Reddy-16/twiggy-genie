@@ -832,7 +832,7 @@ function createMcpServer(userToken: string) {
 
   server.tool(
     "cancel_order",
-    "Cancel an order that is pending confirmation, placed, or confirmed.",
+    "Cancel an order only while it is PENDING_CONFIRMATION or PLACED (before the restaurant accepts it).",
     {
       order_id: z.string().min(1),
     },

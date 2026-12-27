@@ -1248,7 +1248,7 @@ export function App() {
                               Advance Stage
                             </button>
                           )}
-                          {["PENDING_CONFIRMATION", "PLACED", "ACCEPTED"].includes(
+                          {["PENDING_CONFIRMATION", "PLACED"].includes(
                             order.status
                           ) && (
                             <button

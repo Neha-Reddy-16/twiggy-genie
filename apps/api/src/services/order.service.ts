@@ -558,14 +558,13 @@ export function cancelOrder(
 
   if (
     order.status !== "PENDING_CONFIRMATION" &&
-    order.status !== "PLACED" &&
-    order.status !== "ACCEPTED"
+    order.status !== "PLACED"
   ) {
     return {
       ok: false,
       status: 409,
       code: "CANNOT_CANCEL",
-      message: `Order cannot be cancelled while in status '${order.status}'.`,
+      message: `Order cannot be cancelled once it is '${order.status}'. Cancellation is only allowed before the restaurant accepts the order.`,
     };
   }
 

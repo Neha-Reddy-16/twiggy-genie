@@ -314,6 +314,15 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
     });
     assert.equal(adv.status, 200);
     assert.equal(adv.data.data.status, expected);
+    if (expected === "ACCEPTED") {
+      // Orders cannot be cancelled once accepted by the restaurant
+      const cancelBlocked = await api(`/orders/${orderId}/cancel`, {
+        method: "POST",
+        token: userAToken,
+      });
+      assert.equal(cancelBlocked.status, 409);
+      assert.equal(cancelBlocked.data.code, "CANNOT_CANCEL");
+    }
   }
 });
 
