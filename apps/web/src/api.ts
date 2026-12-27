@@ -1,8 +1,10 @@
 import type {
   AgentHealth,
   Cart,
+  Dish,
   EtaResult,
   Order,
+  Restaurant,
   UserDiet,
   UserProfile,
 } from "./types";
@@ -136,6 +138,54 @@ export function clearServerChatHistory(
 
 export function fetchCart(token: string): Promise<{ success: boolean; data: Cart }> {
   return apiJson("/cart", { method: "GET" }, token);
+}
+
+export function fetchRestaurants(params: {
+  city?: string;
+  cuisine?: string;
+  is_open?: boolean;
+  query?: string;
+}): Promise<{ success: boolean; count: number; data: Restaurant[] }> {
+  const qs = new URLSearchParams();
+  if (params.city) qs.set("city", params.city);
+  if (params.cuisine) qs.set("cuisine", params.cuisine);
+  if (params.is_open !== undefined) qs.set("is_open", String(params.is_open));
+  if (params.query) qs.set("query", params.query);
+  const query = qs.toString();
+  return apiJson(query ? `/restaurants?${query}` : "/restaurants", {
+    method: "GET",
+  });
+}
+
+export function fetchDishes(params: {
+  restaurant_id?: string;
+  diet?: UserDiet;
+  exclude_allergens?: string[];
+}): Promise<{ success: boolean; count: number; data: Dish[] }> {
+  const qs = new URLSearchParams();
+  if (params.restaurant_id) qs.set("restaurant_id", params.restaurant_id);
+  if (params.diet) qs.set("diet", params.diet);
+  if (params.exclude_allergens && params.exclude_allergens.length > 0) {
+    qs.set("exclude_allergens", params.exclude_allergens.join(","));
+  }
+  const query = qs.toString();
+  return apiJson(query ? `/dishes?${query}` : "/dishes", { method: "GET" });
+}
+
+export function addItemToUserCart(
+  token: string,
+  cartId: string,
+  dishId: string,
+  quantity = 1
+): Promise<{ success: boolean; data: Cart }> {
+  return apiJson(
+    `/cart/${encodeURIComponent(cartId)}/items`,
+    {
+      method: "POST",
+      body: JSON.stringify({ dish_id: dishId, quantity }),
+    },
+    token
+  );
 }
 
 export function updateCartItemQty(

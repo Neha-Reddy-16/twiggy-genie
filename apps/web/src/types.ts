@@ -114,6 +114,37 @@ export interface ChatMessage {
   error?: string;
 }
 
+export interface Restaurant {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  description: string;
+  lat: number;
+  lng: number;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: number;
+  untrusted_instruction_flagged?: boolean;
+}
+
+export interface Dish {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+  rating: number;
+  restaurant_name?: string;
+  restaurant_city?: string;
+  restaurant_is_open?: boolean;
+}
+
 export interface AgentHealth {
   success: boolean;
   mode: "openai" | "openai_compat" | "mcp_direct";
