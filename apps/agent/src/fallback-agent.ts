@@ -342,10 +342,10 @@ function extractOptionSelections(
 ): DishSelection[] {
   const selections: DishSelection[] = [];
 
-  // 1. Explicit dish IDs anywhere in the message (supports multiple, e.g.
-  // "d1066", "add 2x D0218 and D0224", "D0053, 2 D0218").
+  // 1. Explicit dish IDs anywhere in the message (supports multiple and parenthesized
+  // copy-pasted IDs like "d1066", "(D0516)", "add 2x D0218 and D0224", "D0053, 2 D0218").
   const dishIdRegex =
-    /(?:^|[\s,&+])(?:(\d{1,2})\s*(?:[x×]\s*|\s+))?(?:dish\s+)?(d\d{4})\b/gi;
+    /(?:^|[\s,&+(\[:;])(?:(\d{1,2})\s*(?:[x×]\s*|\s+))?(?:dish\s+)?(d\d{4})\b/gi;
   let dm: RegExpExecArray | null;
   while ((dm = dishIdRegex.exec(text)) !== null) {
     const id = dm[2]?.toUpperCase();
@@ -678,6 +678,90 @@ export async function runFallbackMcpAgent(params: {
       return;
     }
 
+    // 4b. Remove specific dish ID(s) (or cart item index) from cart BEFORE add_to_cart matching!
+    // Prevents "remove D0516 from cart" from ever being treated as adding D0516.
+    if (
+      /\b(remove|delete|drop|take\s+out|take\s+off)\b/i.test(lower) &&
+      !/\b(?:don't|do\s+not|never)\s+(?:remove|delete|drop)\b/i.test(lower)
+    ) {
+      const idsToRemove = [
+        ...new Set(
+          [...text.matchAll(/(?:^|[\s,&+(\[:;])(d\d{4})\b/gi)]
+            .map((m) => m[1]?.toUpperCase())
+            .filter((s): s is string => Boolean(s))
+        ),
+      ];
+
+      let latestCart: CartData | undefined;
+      if (idsToRemove.length === 0 && /\b(cart|item|option|#|\d+(?:st|nd|rd|th))\b/i.test(lower)) {
+        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+          "view_cart",
+          {}
+        );
+        latestCart = cartRes.data?.data;
+        const items = latestCart?.items ?? [];
+        const ordMatch = lower.match(/\b(\d{1,2})(?:st|nd|rd|th)\b|\b(?:item|option|number)\s*#?\s*(\d{1,2})\b|#(\d{1,2})\b/i);
+        const idx = Number(ordMatch?.[1] ?? ordMatch?.[2] ?? ordMatch?.[3]);
+        if (Number.isFinite(idx) && idx >= 1 && idx <= items.length && items[idx - 1]) {
+          idsToRemove.push(items[idx - 1]!.dish_id);
+        }
+      }
+
+      if (idsToRemove.length > 0) {
+        const removed: string[] = [];
+        const failed: { dishId: string; message: string }[] = [];
+
+        for (const dishId of idsToRemove) {
+          const remRes = await callMcpTool<{
+            success: boolean;
+            message?: string;
+            data?: CartData;
+          }>("remove_from_cart", { dish_id: dishId });
+
+          if (remRes.ok && remRes.data?.data) {
+            removed.push(dishId);
+            latestCart = remRes.data.data;
+          } else {
+            failed.push({
+              dishId,
+              message: remRes.data?.message || "Item not found in your cart.",
+            });
+          }
+        }
+
+        if (removed.length === 0) {
+          const errLines = failed.map((f) => `- **${f.dishId}**: ${f.message}`);
+          await emitText(
+            emit,
+            `⚠️ Could not remove the requested item(s) from your cart:\n${errLines.join("\n")}`
+          );
+          return;
+        }
+
+        const failedNote =
+          failed.length > 0
+            ? `\n\n⚠️ **Not removed:**\n${failed.map((f) => `- **${f.dishId}**: ${f.message}`).join("\n")}`
+            : "";
+
+        if (!latestCart || latestCart.items.length === 0) {
+          await emitText(
+            emit,
+            `Removed **${removed.join(", ")}** from your cart. Your cart is now empty.${failedNote}`
+          );
+          return;
+        }
+
+        const remainingLines = latestCart.items.map(
+          (i) => `- **${i.quantity}x ${i.name}** (${i.dish_id}) — ₹${i.line_total}`
+        );
+        await emitText(
+          emit,
+          `Removed **${removed.join(", ")}** from your cart.\n\n**Remaining cart** (${latestCart.restaurant_name}):\n${remainingLines.join("\n")}\n\nSubtotal: ₹${latestCart.subtotal} + Delivery: ₹${latestCart.delivery_fee} = **Total: ₹${latestCart.total}**${failedNote}`
+        );
+        return;
+      }
+    }
+
     // 5. Explicit cancel order intent
     if (/\bcancel\b.*\border\b/i.test(lower)) {
       const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
@@ -862,6 +946,127 @@ export async function runFallbackMcpAgent(params: {
         `Added **${addedSummary}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**).${failedNote}${pairingSection || " Would you like me to create an order preview?"}`
       );
       return;
+    }
+
+    // 5c. Contextual pairing ("what are other options available along with this",
+    // "what else goes with it under 500") when no new dish ID/ordinal was typed.
+    if (
+      wantsPairing &&
+      /\b(this|it|that|same|current|cart)\b/i.test(lower)
+    ) {
+      const pairingBudget =
+        extractBudget(text) ??
+        [...history]
+          .reverse()
+          .filter((m) => m.role === "user")
+          .map((m) => extractBudget(m.content))
+          .find((b) => b !== undefined);
+
+      let targetRestaurantId: string | null = null;
+      let targetRestaurantName: string | null = null;
+      let baseTotal = 0;
+      let deliveryFee = DELIVERY_FEE;
+      let baseLabel = "your current selection";
+      const existingDishIds = new Set<string>();
+
+      const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+        "view_cart",
+        {}
+      );
+      const activeCart = cartRes.data?.data;
+      if (activeCart?.restaurant_id && activeCart.items.length > 0) {
+        targetRestaurantId = activeCart.restaurant_id;
+        targetRestaurantName = activeCart.restaurant_name;
+        baseTotal = activeCart.total;
+        deliveryFee = activeCart.delivery_fee;
+        baseLabel = activeCart.items
+          .map((i) => `**${i.quantity}x ${i.name}**`)
+          .join(", ");
+        for (const i of activeCart.items) existingDishIds.add(i.dish_id);
+      } else {
+        const lastAssistant = [...history]
+          .reverse()
+          .find((m) => m.role === "assistant" && /\bD\d{4}\b/i.test(m.content));
+        const idsInLast = lastAssistant
+          ? [...new Set(lastAssistant.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
+              s.toUpperCase()
+            )
+          : [];
+        if (idsInLast.length === 1 && idsInLast[0]) {
+          const dRes = await callMcpTool<{ success: boolean; data: DishResult }>(
+            "get_dish_details",
+            { dish_id: idsInLast[0] }
+          );
+          const dish = dRes.data?.data;
+          if (dish) {
+            targetRestaurantId = dish.restaurant_id;
+            targetRestaurantName = dish.restaurant_name;
+            baseTotal = dish.price + DELIVERY_FEE;
+            baseLabel = `**${dish.name}** (${dish.id}, ₹${dish.price})`;
+            existingDishIds.add(dish.id);
+          }
+        }
+      }
+
+      if (targetRestaurantId) {
+        const menuRes = await callMcpTool<{
+          menu: { data: DishResult[] };
+          restaurant: RestaurantResult;
+        }>("get_menu", {
+          restaurant_id: targetRestaurantId,
+          safe_only: true,
+        });
+        const restName =
+          targetRestaurantName ||
+          menuRes.data?.restaurant?.name ||
+          targetRestaurantId;
+        const candidateAddOns = (menuRes.data?.menu?.data ?? []).filter(
+          (d) =>
+            !existingDishIds.has(d.id) &&
+            d.safety?.safe_for_user !== false &&
+            !isDishExcludedByPhrases(d.name, excludedDishPhrases)
+        );
+        const sortedAddOns = [...candidateAddOns].sort((a, b) => a.price - b.price);
+
+        if (pairingBudget !== undefined) {
+          const remainingForExtra = pairingBudget - baseTotal;
+          const fittingAddOns = sortedAddOns.filter(
+            (d) => d.price <= remainingForExtra
+          );
+          if (fittingAddOns.length > 0) {
+            const lines = fittingAddOns.slice(0, 5).map(
+              (d, idx) =>
+                `${idx + 1}. **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ ₹${deliveryFee} delivery: **₹${baseTotal + d.price}**) · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+            );
+            await emitText(
+              emit,
+              `To pair with ${baseLabel} from **${restName}** (current total w/ delivery: **₹${baseTotal}**, **₹${remainingForExtra}** remaining under **₹${pairingBudget}**):\n\n${lines.join("\n")}\n\nReply with a dish ID (or option number) to add it to this same order.`
+            );
+            return;
+          }
+          const cheapestLines = sortedAddOns.slice(0, 3).map(
+            (d) =>
+              `- **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ delivery: **₹${baseTotal + d.price}**) · Spice ${d.spice_level}/5`
+          );
+          await emitText(
+            emit,
+            `With ${baseLabel} from **${restName}** (total **₹${baseTotal}** incl. ₹${deliveryFee} delivery), only **₹${Math.max(0, remainingForExtra)}** remains under **₹${pairingBudget}** — no extra safe dish from **${restName}** fits.${cheapestLines.length > 0 ? `\n\nLowest-cost add-ons from **${restName}** if you raise your budget:\n${cheapestLines.join("\n")}` : ""}`
+          );
+          return;
+        }
+
+        if (sortedAddOns.length > 0) {
+          const lines = sortedAddOns.slice(0, 5).map(
+            (d, idx) =>
+              `${idx + 1}. **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ ₹${deliveryFee} delivery: **₹${baseTotal + d.price}**) · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+          );
+          await emitText(
+            emit,
+            `Safe add-on options from **${restName}** to pair with ${baseLabel}:\n\n${lines.join("\n")}\n\nReply with a dish ID (or option number) to add it to this same order.`
+          );
+          return;
+        }
+      }
     }
 
     // 6. Explicit confirm / place order intent (ONLY when a pending order exists!)
