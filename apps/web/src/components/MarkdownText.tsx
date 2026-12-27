@@ -1,5 +1,9 @@
 import React from "react";
 
+function unescapeMarkdown(text: string): string {
+  return text.replace(/\\([*_`~|\\])/g, "$1");
+}
+
 function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   const regex = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
@@ -9,16 +13,20 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
+      parts.push(unescapeMarkdown(text.slice(lastIndex, match.index)));
     }
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**")) {
       parts.push(
-        <strong key={`${keyPrefix}-b-${idx++}`}>{token.slice(2, -2)}</strong>
+        <strong key={`${keyPrefix}-b-${idx++}`}>
+          {unescapeMarkdown(token.slice(2, -2))}
+        </strong>
       );
     } else if (token.startsWith("*") && token.endsWith("*")) {
       parts.push(
-        <em key={`${keyPrefix}-i-${idx++}`}>{token.slice(1, -1)}</em>
+        <em key={`${keyPrefix}-i-${idx++}`}>
+          {unescapeMarkdown(token.slice(1, -1))}
+        </em>
       );
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parts.push(
@@ -31,7 +39,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
+    parts.push(unescapeMarkdown(text.slice(lastIndex)));
   }
   return parts;
 }
