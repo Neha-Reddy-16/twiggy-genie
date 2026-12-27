@@ -301,6 +301,46 @@ export function App() {
       .finally(() => setAuthReady(true));
   }, [applyAuthenticatedSession]);
 
+  // Auto-recover an in-flight prompt after a page refresh or temporary network drop:
+  // if the last persisted message is from the user, poll /api/chat/history briefly until the assistant reply lands.
+  useEffect(() => {
+    if (!token || isStreaming || messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "user") return;
+
+    let attempts = 0;
+    const maxAttempts = 12; // ~30s total
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > maxAttempts) {
+        clearInterval(timer);
+        return;
+      }
+      fetchChatHistory(token)
+        .then((histRes) => {
+          const serverMsgs = histRes.data ?? [];
+          if (serverMsgs.length > messages.length) {
+            const loaded: ChatMessage[] = serverMsgs.map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              toolCalls: m.toolCalls ?? [],
+            }));
+            setMessages(loaded);
+            setToolHistory(loaded.flatMap((m) => m.toolCalls).reverse());
+            void refreshCart(token);
+            void refreshOrders(token);
+            clearInterval(timer);
+          }
+        })
+        .catch(() => {
+          // ignore transient network drop and keep retrying
+        });
+    }, 2500);
+
+    return () => clearInterval(timer);
+  }, [token, isStreaming, messages, refreshCart, refreshOrders]);
+
   // Auto-poll live orders so the order-status simulator updates smoothly.
   useEffect(() => {
     if (!token) return;
@@ -792,6 +832,22 @@ export function App() {
                     </div>
                   </div>
                 ))}
+                {!isStreaming &&
+                  messages.length > 0 &&
+                  messages[messages.length - 1]?.role === "user" && (
+                    <div className="message-row message-row--assistant">
+                      <div className="message-bubble message-bubble--assistant">
+                        <div className="typing-indicator" title="Waiting for reply…">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                          Finishing your request in the background…
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 <div ref={chatEndRef} />
               </div>
             )}
