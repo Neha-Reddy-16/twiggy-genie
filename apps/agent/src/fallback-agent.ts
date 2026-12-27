@@ -243,6 +243,127 @@ function extractCuisine(text: string): string | undefined {
   return undefined;
 }
 
+function normalizeDishText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+const EXCLUDED_DISH_CLAUSE_SOURCE =
+  "\\b(?:other\\s+than|apart\\s+from|instead\\s+of|excluding|except|without|not)\\s+([a-z][a-z\\s-]{2,28}?)(?=\\s+(?:i\\s+want|i\\s+need|under|below|within|in\\s+\\d|with|for|and|or|also|please|give|show|add|order|from)\\b|[,.;!?]|$)";
+
+function extractExcludedDishPhrases(text: string): string[] {
+  const results: string[] = [];
+  const regex = new RegExp(EXCLUDED_DISH_CLAUSE_SOURCE, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text)) !== null) {
+    const cleaned = (m[1] ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:the|a|an|any|some)\s+/, "")
+      .trim();
+    if (cleaned.length >= 3) {
+      results.push(cleaned);
+    }
+  }
+  return [...new Set(results)];
+}
+
+function stripExcludedDishClauses(text: string): string {
+  return text.replace(new RegExp(EXCLUDED_DISH_CLAUSE_SOURCE, "gi"), " ");
+}
+
+function isDishExcludedByPhrases(dishName: string, phrases: string[]): boolean {
+  if (phrases.length === 0) return false;
+  const normDish = normalizeDishText(dishName);
+  return phrases.some((p) => {
+    const normPhrase = normalizeDishText(p);
+    return normPhrase.length >= 3 && normDish.includes(normPhrase);
+  });
+}
+
+const ORDINAL_WORDS: Record<string, number> = {
+  first: 1,
+  second: 2,
+  third: 3,
+  fourth: 4,
+  fifth: 5,
+  sixth: 6,
+  seventh: 7,
+  eighth: 8,
+  ninth: 9,
+  tenth: 10,
+};
+
+function extractOptionSelection(
+  text: string,
+  history: ChatHistoryMessage[]
+): { dishId?: string; quantity: number } {
+  // 1. Direct standalone dish ID (e.g. "d1066", "add D1066", "order 2 d1066")
+  const directDishMatch = text.match(
+    /^(?:please\s+)?(?:add|order|select|pick|choose|get|want|give me)?\s*(?:(\d{1,2})\s*[x×]?\s*)?(?:dish\s+)?(d\d{4})\b[.!?]*$/i
+  );
+  if (directDishMatch?.[2]) {
+    return {
+      dishId: directDishMatch[2].toUpperCase(),
+      quantity: directDishMatch[1]
+        ? Math.max(1, Math.min(50, Number(directDishMatch[1])))
+        : 1,
+    };
+  }
+
+  // 2. Embedded dish ID in a pairing/selection sentence (e.g. "i want D0224 along with something under 400")
+  const embeddedDishMatch = text.match(
+    /\b(?:(\d{1,2})\s*[x×]\s*)?(d\d{4})\b/i
+  );
+  if (embeddedDishMatch?.[2]) {
+    return {
+      dishId: embeddedDishMatch[2].toUpperCase(),
+      quantity: embeddedDishMatch[1]
+        ? Math.max(1, Math.min(50, Number(embeddedDishMatch[1])))
+        : 1,
+    };
+  }
+
+  // 3. Option number / ordinal reference from previous assistant reply
+  let optionIdx: number | undefined;
+  const numericOptionMatch = text.match(
+    /\b(?:option|item|dish|choice|number)\s*#?\s*(\d{1,2})\b|#\s*(\d{1,2})\b/i
+  );
+  const ordinalSuffixMatch = text.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)(?:\s+(?:option|item|dish|one|choice))?\b/i
+  );
+  const ordinalWordMatch = text.match(
+    /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:option|item|dish|one|choice)\b/i
+  );
+
+  if (numericOptionMatch?.[1] || numericOptionMatch?.[2]) {
+    optionIdx = Number(numericOptionMatch[1] ?? numericOptionMatch[2]);
+  } else if (ordinalSuffixMatch?.[1]) {
+    optionIdx = Number(ordinalSuffixMatch[1]);
+  } else if (ordinalWordMatch?.[1]) {
+    optionIdx = ORDINAL_WORDS[ordinalWordMatch[1].toLowerCase()];
+  }
+
+  if (optionIdx !== undefined && optionIdx >= 1 && optionIdx <= 10) {
+    const lastAssistantWithDishes = [...history]
+      .reverse()
+      .find((m) => m.role === "assistant" && /\bD\d{4}\b/i.test(m.content));
+    const idsInLastReply = lastAssistantWithDishes
+      ? [...new Set(lastAssistantWithDishes.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
+          s.toUpperCase()
+        )
+      : [];
+    if (optionIdx <= idsInLastReply.length) {
+      const qtyMatch = text.match(/\b(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|option|item|dish|#)/i);
+      const quantity = qtyMatch?.[1]
+        ? Math.max(1, Math.min(50, Number(qtyMatch[1])))
+        : 1;
+      return { dishId: idsInLastReply[optionIdx - 1], quantity };
+    }
+  }
+
+  return { quantity: 1 };
+}
+
 function detectAllergenConflictInRequest(
   text: string,
   allergens: string[]
@@ -483,32 +604,24 @@ export async function runFallbackMcpAgent(params: {
     }
 
     // 5b. Direct dish ID selection (e.g. "d1066", "add D1066", "order 2 d1066")
-    // or option number reference from the previous assistant message (e.g. "option 5", "#3")
-    const directDishMatch = text.match(
-      /^(?:please\s+)?(?:add|order|select|pick|choose|get|want|give me)?\s*(?:(\d{1,2})\s*[x×]?\s*)?(?:dish\s+)?(d\d{4})\b[.!?]*$/i
+    // or option/ordinal reference from previous assistant reply (e.g. "option 5", "#3",
+    // "3rd option", "i want 3rd option along with if any dish possible under 400").
+    const { dishId: selectedDishId, quantity: selectedQty } = extractOptionSelection(
+      text,
+      history
     );
-    const optionRefMatch = text.match(
-      /^(?:please\s+)?(?:add|order|select|pick|choose|option|#)\s*(?:number\s*)?(\d{1,2})[.!?]*$/i
-    );
-
-    let selectedDishId: string | undefined;
-    let selectedQty = 1;
-
-    if (directDishMatch?.[2]) {
-      selectedDishId = directDishMatch[2].toUpperCase();
-      selectedQty = directDishMatch[1] ? Math.max(1, Math.min(50, Number(directDishMatch[1]))) : 1;
-    } else if (optionRefMatch?.[1]) {
-      const idx = Number(optionRefMatch[1]);
-      const lastAssistant = [...history].reverse().find((m) => m.role === "assistant");
-      const idsInLastReply = lastAssistant
-        ? [...new Set(lastAssistant.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
-            s.toUpperCase()
-          )
+    const wantsPairing =
+      /\b(along\s+with|with\s+(?:any|another|one\s+more|a\s+second|some\s+other|additional)|plus\s+(?:any|another|one\s+more|something)|and\s+(?:any|another|one\s+more|something\s+else|if\s+any)|combine|pair\s+with|add\s+another|additional\s+(?:item|dish)|extra\s+(?:item|dish)|if\s+any\s+(?:other\s+)?(?:dish|item))\b/i.test(
+        lower
+      );
+    const currentExcludedPhrases = extractExcludedDishPhrases(text);
+    const lastUserMessage = [...history].reverse().find((m) => m.role === "user");
+    const excludedDishPhrases =
+      currentExcludedPhrases.length > 0
+        ? currentExcludedPhrases
+        : lastUserMessage
+        ? extractExcludedDishPhrases(lastUserMessage.content)
         : [];
-      if (idx >= 1 && idx <= idsInLastReply.length) {
-        selectedDishId = idsInLastReply[idx - 1];
-      }
-    }
 
     if (selectedDishId) {
       const addRes = await callMcpTool<{
@@ -537,6 +650,59 @@ export async function runFallbackMcpAgent(params: {
         data?: OrderData;
       }>("preview_order", { cart_id: cart.id });
 
+      let pairingSection = "";
+      if (wantsPairing && cart.restaurant_id) {
+        const pairingBudget = extractBudget(text);
+        const menuRes = await callMcpTool<{
+          menu: { data: DishResult[] };
+          restaurant: RestaurantResult;
+        }>("get_menu", {
+          restaurant_id: cart.restaurant_id,
+          safe_only: true,
+        });
+        const existingDishIds = new Set(cart.items.map((i) => i.dish_id));
+        const candidateAddOns = (menuRes.data?.menu?.data ?? []).filter(
+          (d) =>
+            !existingDishIds.has(d.id) &&
+            d.safety?.safe_for_user !== false &&
+            !isDishExcludedByPhrases(d.name, excludedDishPhrases)
+        );
+        const sortedAddOns = [...candidateAddOns].sort((a, b) => a.price - b.price);
+
+        if (pairingBudget !== undefined) {
+          const remainingForExtra = pairingBudget - cart.total;
+          const fittingAddOns = sortedAddOns.filter(
+            (d) => d.price <= remainingForExtra
+          );
+
+          if (fittingAddOns.length > 0) {
+            const lines = fittingAddOns.slice(0, 5).map(
+              (d, idx) =>
+                `${idx + 1}. **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ delivery: **₹${cart.total + d.price}**) · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+            );
+            pairingSection = `\n\n**Safe add-on options from ${cart.restaurant_name} that fit under ₹${pairingBudget}** (₹${remainingForExtra} remaining):\n${lines.join("\n")}\n\nReply with a dish ID to add it to this same order.`;
+          } else {
+            const cheapestLines = sortedAddOns.slice(0, 3).map(
+              (d) =>
+                `- **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ delivery: **₹${cart.total + d.price}**) · Spice ${d.spice_level}/5`
+            );
+            const remainingLabel =
+              remainingForExtra >= 0
+                ? `only **₹${remainingForExtra}** remains`
+                : `you're already **₹${Math.abs(remainingForExtra)}** over`;
+            pairingSection = `\n\n**Pairing check (same restaurant — ${cart.restaurant_name}):**\nYour cart total is already **₹${cart.total}** (incl. ₹${cart.delivery_fee} delivery), so ${remainingLabel} under **₹${pairingBudget}** — no extra safe dish from **${cart.restaurant_name}** fits under **₹${pairingBudget}**.\n${cheapestLines.length > 0 ? `\nClosest low-cost add-ons from **${cart.restaurant_name}** if you raise your budget:\n${cheapestLines.join("\n")}` : ""}`;
+          }
+        } else if (sortedAddOns.length > 0) {
+          const lines = sortedAddOns.slice(0, 5).map(
+            (d, idx) =>
+              `${idx + 1}. **${d.name}** (${d.id}) — ₹${d.price} (Combined total w/ delivery: **₹${cart.total + d.price}**) · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+          );
+          pairingSection = `\n\n**Safe add-on options from ${cart.restaurant_name}** (same restaurant):\n${lines.join("\n")}\n\nReply with a dish ID to add it to this same order.`;
+        } else {
+          pairingSection = `\n\nNo other safe dishes are currently available on **${cart.restaurant_name}**'s menu.`;
+        }
+      }
+
       if (previewRes.ok && previewRes.data?.data) {
         const o = previewRes.data.data;
         const itemLines = o.items
@@ -547,14 +713,14 @@ export async function runFallbackMcpAgent(params: {
           : `\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`;
         await emitText(
           emit,
-          `Added **${selectedQty}x ${selectedDishId}** from **${o.restaurant_name}** and created an **order preview** (not placed yet):\n${itemLines}\n\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${hvNote}`
+          `Added **${selectedQty}x ${selectedDishId}** from **${o.restaurant_name}** and created an **order preview** (not placed yet):\n${itemLines}\n\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${pairingSection}${hvNote}`
         );
         return;
       }
 
       await emitText(
         emit,
-        `Added **${selectedQty}x ${selectedDishId}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**). Would you like me to create an order preview?`
+        `Added **${selectedQty}x ${selectedDishId}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**).${pairingSection || " Would you like me to create an order preview?"}`
       );
       return;
     }
@@ -872,8 +1038,9 @@ export async function runFallbackMcpAgent(params: {
       maxTotal !== undefined ? Math.max(0, maxTotal - DELIVERY_FEE) : undefined;
     const maxMinutes = extractMaxMinutes(text);
     const quantity = extractQuantity(text);
-    const cuisine = extractCuisine(text);
-    const dishQuery = conflictedAllergen ? undefined : extractDishSearchQuery(text);
+    const cleanedForSearch = stripExcludedDishClauses(text);
+    const cuisine = extractCuisine(cleanedForSearch);
+    const dishQuery = conflictedAllergen ? undefined : extractDishSearchQuery(cleanedForSearch);
 
     const wantsFastest = /\b(fastest|quickest|quick|fast|soonest|asap)\b/i.test(lower);
     const wantsCheaper = /\b(cheap|cheaper|cheapest|budget|affordable|low price|lowest)\b/i.test(lower);
@@ -984,8 +1151,13 @@ export async function runFallbackMcpAgent(params: {
       dishes = dishRes.data?.data ?? [];
     }
 
-    // Filter out any unsafe dish defensively (double safety net)
-    dishes = dishes.filter((d) => d.safety?.safe_for_user !== false && d.restaurant_is_open);
+    // Filter out any unsafe dish defensively (double safety net) and any dish excluded by user
+    dishes = dishes.filter(
+      (d) =>
+        d.safety?.safe_for_user !== false &&
+        d.restaurant_is_open &&
+        !isDishExcludedByPhrases(d.name, currentExcludedPhrases)
+    );
 
     // If user asked for a combination like fastest + higher rating + cheaper, rank by composite score!
     if ((wantsFastest ? 1 : 0) + (wantsCheaper ? 1 : 0) + (wantsHighRated ? 1 : 0) >= 2 && dishes.length > 1) {
