@@ -152,6 +152,12 @@ function compactForLlm(toolName: string, parsed: unknown, rawText: string): stri
   return JSON.stringify(parsed).slice(0, 4000);
 }
 
+function makeAbortError(): Error {
+  const err = new Error("Chat request cancelled by user.");
+  err.name = "AbortError";
+  return err;
+}
+
 async function fetchWithRateLimitRetry(
   url: string,
   init: RequestInit,
@@ -159,6 +165,9 @@ async function fetchWithRateLimitRetry(
 ): Promise<Response> {
   const maxRetries = 2;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (init.signal?.aborted) {
+      throw makeAbortError();
+    }
     const response = await fetch(url, init);
     const retryable = response.status === 429 || response.status === 503;
     if (!retryable || attempt === maxRetries) {
@@ -170,7 +179,17 @@ async function fetchWithRateLimitRetry(
         ? Math.min(retryAfter * 1000, 6000)
         : 2000 * (attempt + 1);
     console.warn(`${provider} ${response.status} transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries})`);
-    await new Promise((r) => setTimeout(r, delayMs));
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, delayMs);
+      init.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(makeAbortError());
+        },
+        { once: true }
+      );
+    });
   }
   throw new Error(`${provider} rate limit exceeded`);
 }
@@ -182,8 +201,9 @@ export async function runOpenAiCompatMcpAgent(params: {
   message: string;
   history: ChatHistoryMessage[];
   emit: (event: StreamEvent) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { config, token, user, message, history, emit } = params;
+  const { config, token, user, message, history, emit, signal } = params;
   if (!config.apiKey || !config.baseUrl || !config.model) {
     throw new Error(`LLM provider '${config.provider}' is missing apiKey, baseUrl, or model.`);
   }
@@ -223,11 +243,13 @@ export async function runOpenAiCompatMcpAgent(params: {
     const endpoint = `${config.baseUrl}/chat/completions`;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      if (signal?.aborted) throw makeAbortError();
       const response = await fetchWithRateLimitRetry(
         endpoint,
         {
           method: "POST",
           headers,
+          signal,
           body: JSON.stringify({
             model: config.model,
             messages,
@@ -291,6 +313,10 @@ export async function runOpenAiCompatMcpAgent(params: {
       };
 
       while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => undefined);
+          throw makeAbortError();
+        }
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -390,6 +416,7 @@ export async function runOpenAiCompatMcpAgent(params: {
 
       // Execute each requested tool call against the authenticated remote MCP server.
       for (const tc of completedCalls) {
+        if (signal?.aborted) throw makeAbortError();
         let parsedArgs: Record<string, unknown> = {};
         try {
           parsedArgs = tc.arguments ? (JSON.parse(tc.arguments) as Record<string, unknown>) : {};
@@ -478,11 +505,13 @@ export async function runOpenAiCompatMcpAgent(params: {
       }
 
       if (isFinalToolRound) {
+        if (signal?.aborted) throw makeAbortError();
         const finalResp = await fetchWithRateLimitRetry(
           endpoint,
           {
             method: "POST",
             headers,
+            signal,
             body: JSON.stringify({
               model: config.model,
               messages,
@@ -500,6 +529,10 @@ export async function runOpenAiCompatMcpAgent(params: {
           const fDecoder = new TextDecoder();
           let fBuf = "";
           while (true) {
+            if (signal?.aborted) {
+              await fReader.cancel().catch(() => undefined);
+              throw makeAbortError();
+            }
             const { value, done } = await fReader.read();
             if (done) break;
             fBuf += fDecoder.decode(value, { stream: true });

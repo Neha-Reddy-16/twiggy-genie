@@ -301,12 +301,27 @@ export interface SseCallbacks {
   onDone?: () => void;
 }
 
+export function cancelChat(
+  token: string,
+  requestId: string
+): Promise<{ success: boolean; cancelled: boolean }> {
+  return apiJson(
+    "/chat/cancel",
+    {
+      method: "POST",
+      body: JSON.stringify({ request_id: requestId }),
+    },
+    token
+  );
+}
+
 export async function streamChat(
   token: string,
   message: string,
   history: { role: "user" | "assistant"; content: string }[],
   callbacks: SseCallbacks,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  requestId?: string
 ): Promise<void> {
   const response = await fetch(`${AGENT_URL}/chat`, {
     method: "POST",
@@ -314,7 +329,11 @@ export async function streamChat(
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ message, history }),
+    body: JSON.stringify({
+      message,
+      history,
+      ...(requestId ? { request_id: requestId } : {}),
+    }),
     signal,
   });
 

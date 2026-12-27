@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AGENT_URL,
   advanceOrderSimulator,
+  cancelChat,
   cancelUserOrder,
   clearServerChatHistory,
   clearUserCart,
@@ -144,6 +145,7 @@ export function App() {
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [cart, setCart] = useState<Cart | null>(null);
@@ -385,7 +387,12 @@ export function App() {
     setIsStreaming(true);
 
     const controller = new AbortController();
+    const requestId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     abortRef.current = controller;
+    activeRequestIdRef.current = requestId;
 
     try {
       await streamChat(
@@ -463,10 +470,30 @@ export function App() {
             );
           },
         },
-        controller.signal
+        controller.signal,
+        requestId
       );
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if ((err as Error).name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  streaming: false,
+                  content: m.content.trim()
+                    ? `${m.content.trim()}\n\n*(Stopped.)*`
+                    : "*(Cancelled.)*",
+                  toolCalls: m.toolCalls.map((tc) =>
+                    tc.status === "running"
+                      ? { ...tc, status: "error", output: { cancelled: true } }
+                      : tc
+                  ),
+                }
+              : m
+          )
+        );
+      } else {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -483,6 +510,7 @@ export function App() {
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
+      activeRequestIdRef.current = null;
       void refreshCart(token);
       void refreshOrders(token);
     }
@@ -892,7 +920,13 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn--danger"
-                  onClick={() => abortRef.current?.abort()}
+                  onClick={() => {
+                    const reqId = activeRequestIdRef.current;
+                    if (token && reqId) {
+                      void cancelChat(token, reqId).catch(() => undefined);
+                    }
+                    abortRef.current?.abort();
+                  }}
                 >
                   Stop
                 </button>

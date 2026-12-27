@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { randomUUID } from "node:crypto";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { run } from "@openai/agents";
 import { createTwiggyAgent, type AgentUserContext } from "./agent.js";
@@ -239,6 +240,67 @@ app.post("/orders/:id/advance", (req, res) =>
   )
 );
 
+// Track in-flight chat requests by request_id so explicit Stop cancels the run
+// while a plain browser refresh / network drop keeps finishing in the background.
+const activeChatRequests = new Map<
+  string,
+  { controller: AbortController; token: string }
+>();
+
+// Explicit cancellation endpoint called only when the user clicks Stop.
+app.post("/chat/cancel", async (req: Request, res: Response) => {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({
+      success: false,
+      code: "AUTH_REQUIRED",
+      message: "Authorization: Bearer <token> is required.",
+    });
+    return;
+  }
+
+  const user = await fetchUserProfile(token);
+  if (!user) {
+    res.status(401).json({
+      success: false,
+      code: "INVALID_TOKEN",
+      message: "Invalid or expired user token.",
+    });
+    return;
+  }
+
+  const body = req.body as { request_id?: unknown };
+  const requestId =
+    typeof body?.request_id === "string" ? body.request_id.trim() : "";
+  if (!requestId) {
+    res.status(400).json({
+      success: false,
+      code: "REQUEST_ID_REQUIRED",
+      message: "request_id is required.",
+    });
+    return;
+  }
+
+  const entry = activeChatRequests.get(requestId);
+  if (!entry) {
+    res.status(200).json({ success: true, cancelled: false });
+    return;
+  }
+
+  if (entry.token !== token) {
+    res.status(403).json({
+      success: false,
+      code: "FORBIDDEN",
+      message: "You cannot cancel another user's request.",
+    });
+    return;
+  }
+
+  entry.controller.abort();
+  activeChatRequests.delete(requestId);
+  res.status(200).json({ success: true, cancelled: true });
+});
+
 // Streaming SSE Chat Endpoint
 app.post("/chat", async (req: Request, res: Response) => {
   const token = extractBearerToken(req);
@@ -264,6 +326,7 @@ app.post("/chat", async (req: Request, res: Response) => {
   const body = req.body as {
     message?: unknown;
     history?: ChatHistoryMessage[];
+    request_id?: unknown;
   };
 
   if (typeof body?.message !== "string" || body.message.trim().length === 0) {
@@ -274,6 +337,13 @@ app.post("/chat", async (req: Request, res: Response) => {
     });
     return;
   }
+
+  const requestId =
+    typeof body.request_id === "string" && body.request_id.trim().length > 0
+      ? body.request_id.trim()
+      : randomUUID();
+  const reqController = new AbortController();
+  activeChatRequests.set(requestId, { controller: reqController, token });
 
   const message = body.message.trim();
   const clientHistory = Array.isArray(body.history)
@@ -336,6 +406,7 @@ app.post("/chat", async (req: Request, res: Response) => {
   writeSse(res, {
     type: "meta",
     data: {
+      request_id: requestId,
       mode: llm.mode,
       provider: llm.provider,
       model: llm.model ?? null,
@@ -404,12 +475,16 @@ app.post("/chat", async (req: Request, res: Response) => {
           message,
           history,
           emit,
+          signal: reqController.signal,
         });
         // Guard against silent empty replies (e.g., reasoning-only <think> output or exhausted tool loop).
-        if (!emittedAnyText) {
+        if (!emittedAnyText && !reqController.signal.aborted) {
           throw new Error("EMPTY_LLM_REPLY");
         }
       } catch (llmErr) {
+        if (reqController.signal.aborted || (llmErr instanceof Error && llmErr.name === "AbortError")) {
+          throw llmErr;
+        }
         const msg = llmErr instanceof Error ? llmErr.message : String(llmErr);
         const isRecoverable = /rate limit|429|503|unavailable|EMPTY_LLM_REPLY/i.test(msg);
 
@@ -441,15 +516,19 @@ app.post("/chat", async (req: Request, res: Response) => {
                 message,
                 history,
                 emit,
+                signal: reqController.signal,
               });
               recovered = true;
             } catch (backupErr) {
+              if (reqController.signal.aborted || (backupErr instanceof Error && backupErr.name === "AbortError")) {
+                throw backupErr;
+              }
               console.warn("Backup Groq LLM also failed:", backupErr);
             }
           }
 
           // 2) Final safety net: real MCP Direct mode so live users/evaluators never hit a dead screen.
-          if (!recovered && !emittedAnyText) {
+          if (!recovered && !emittedAnyText && !reqController.signal.aborted) {
             emit({
               type: "meta",
               data: {
@@ -464,6 +543,7 @@ app.post("/chat", async (req: Request, res: Response) => {
               message,
               history,
               emit,
+              signal: reqController.signal,
             });
           }
         } else {
@@ -561,23 +641,46 @@ app.post("/chat", async (req: Request, res: Response) => {
         message,
         history,
         emit,
+        signal: reqController.signal,
       });
     }
 
-    emit({ type: "done", data: { mode: llm.mode, provider: llm.provider } });
+    if (!reqController.signal.aborted) {
+      emit({ type: "done", data: { mode: llm.mode, provider: llm.provider } });
+    }
   } catch (error) {
-    console.error("Agent /chat error:", error);
-    emit({
-      type: "error",
-      data: {
-        message:
-          error instanceof Error ? error.message : "Agent execution failed.",
-      },
-    });
-    emit({ type: "done", data: { mode: llm.mode, provider: llm.provider, error: true } });
+    if (
+      reqController.signal.aborted ||
+      (error instanceof Error && error.name === "AbortError")
+    ) {
+      // Explicit user cancellation: do not emit error or retry in fallback mode.
+      emit({
+        type: "done",
+        data: { mode: llm.mode, provider: llm.provider, cancelled: true },
+      });
+    } else {
+      console.error("Agent /chat error:", error);
+      emit({
+        type: "error",
+        data: {
+          message:
+            error instanceof Error ? error.message : "Agent execution failed.",
+        },
+      });
+      emit({ type: "done", data: { mode: llm.mode, provider: llm.provider, error: true } });
+    }
   } finally {
+    activeChatRequests.delete(requestId);
+    const wasCancelled = reqController.signal.aborted;
+    const replyToPersist = wasCancelled
+      ? fullAssistantReply.trim()
+        ? `${fullAssistantReply.trim()}\n\n*(Stopped.)*`
+        : "*(Cancelled.)*"
+      : fullAssistantReply;
+
     // Always persist the assistant reply (+ tool trace) even if the browser disconnected mid-stream.
-    if (fullAssistantReply.trim()) {
+    // On explicit cancel, persist the stopped marker so refreshing won't revive the prompt.
+    if (replyToPersist.trim()) {
       try {
         await fetch(`${COMMERCE_API_URL}/api/chat/history`, {
           method: "POST",
@@ -587,7 +690,7 @@ app.post("/chat", async (req: Request, res: Response) => {
           },
           body: JSON.stringify({
             role: "assistant",
-            content: fullAssistantReply,
+            content: replyToPersist,
             toolCalls: [...capturedTools.values()],
           }),
         });

@@ -473,13 +473,21 @@ function detectAllergenConflictInRequest(
   return null;
 }
 
+function makeAbortError(): Error {
+  const err = new Error("Chat request cancelled by user.");
+  err.name = "AbortError";
+  return err;
+}
+
 async function emitText(
   emit: (event: StreamEvent) => void,
-  fullText: string
+  fullText: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const words = fullText.split(/(\s+)/);
   let chunk = "";
   for (const word of words) {
+    if (signal?.aborted) throw makeAbortError();
     chunk += word;
     if (chunk.length >= 16) {
       emit({ type: "text_delta", data: { delta: chunk } });
@@ -488,6 +496,7 @@ async function emitText(
     }
   }
   if (chunk) {
+    if (signal?.aborted) throw makeAbortError();
     emit({ type: "text_delta", data: { delta: chunk } });
   }
 }
@@ -498,8 +507,13 @@ export async function runFallbackMcpAgent(params: {
   message: string;
   history: ChatHistoryMessage[];
   emit: (event: StreamEvent) => void;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { token, user, message, history, emit } = params;
+  const { token, user, message, history, emit: rawEmit, signal } = params;
+  const emit = (event: StreamEvent) => {
+    if (signal?.aborted) throw makeAbortError();
+    rawEmit(event);
+  };
   const mcp = createAuthenticatedMcpClient(token);
   await mcp.connect();
 
@@ -507,6 +521,7 @@ export async function runFallbackMcpAgent(params: {
     name: string,
     args: Record<string, unknown>
   ): Promise<{ ok: boolean; data: T | null; raw: unknown }> {
+    if (signal?.aborted) throw makeAbortError();
     const callId = `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const started = Date.now();
     emit({
@@ -516,6 +531,7 @@ export async function runFallbackMcpAgent(params: {
 
     try {
       const result = await mcp.callTool(name, args);
+      if (signal?.aborted) throw makeAbortError();
       const parsed = parseToolJson<T>(result);
       const isErr =
         typeof parsed === "object" &&
