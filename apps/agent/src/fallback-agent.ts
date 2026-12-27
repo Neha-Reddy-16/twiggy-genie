@@ -317,75 +317,138 @@ const ORDINAL_WORDS: Record<string, number> = {
   tenth: 10,
 };
 
-function extractOptionSelection(
+interface DishSelection {
+  dishId: string;
+  quantity: number;
+}
+
+function addOrMergeSelection(
+  list: DishSelection[],
+  dishId: string,
+  quantity: number
+): void {
+  const qty = Math.max(1, Math.min(50, quantity));
+  const existing = list.find((s) => s.dishId === dishId);
+  if (existing) {
+    existing.quantity = Math.min(50, existing.quantity + qty);
+  } else {
+    list.push({ dishId, quantity: qty });
+  }
+}
+
+function extractOptionSelections(
   text: string,
   history: ChatHistoryMessage[]
-): { dishId?: string; quantity: number } {
-  // 1. Direct standalone dish ID (e.g. "d1066", "add D1066", "order 2 d1066")
-  const directDishMatch = text.match(
-    /^(?:please\s+)?(?:add|order|select|pick|choose|get|want|give me)?\s*(?:(\d{1,2})\s*[x×]?\s*)?(?:dish\s+)?(d\d{4})\b[.!?]*$/i
-  );
-  if (directDishMatch?.[2]) {
-    return {
-      dishId: directDishMatch[2].toUpperCase(),
-      quantity: directDishMatch[1]
-        ? Math.max(1, Math.min(50, Number(directDishMatch[1])))
-        : 1,
-    };
+): DishSelection[] {
+  const selections: DishSelection[] = [];
+
+  // 1. Explicit dish IDs anywhere in the message (supports multiple, e.g.
+  // "d1066", "add 2x D0218 and D0224", "D0053, 2 D0218").
+  const dishIdRegex =
+    /(?:^|[\s,&+])(?:(\d{1,2})\s*(?:[x×]\s*|\s+))?(?:dish\s+)?(d\d{4})\b/gi;
+  let dm: RegExpExecArray | null;
+  while ((dm = dishIdRegex.exec(text)) !== null) {
+    const id = dm[2]?.toUpperCase();
+    if (!id) continue;
+    const rawQty = dm[1] ? Number(dm[1]) : 1;
+    addOrMergeSelection(selections, id, Number.isFinite(rawQty) ? rawQty : 1);
+  }
+  if (selections.length > 0) {
+    return selections;
   }
 
-  // 2. Embedded dish ID in a pairing/selection sentence (e.g. "i want D0224 along with something under 400")
-  const embeddedDishMatch = text.match(
-    /\b(?:(\d{1,2})\s*[x×]\s*)?(d\d{4})\b/i
-  );
-  if (embeddedDishMatch?.[2]) {
-    return {
-      dishId: embeddedDishMatch[2].toUpperCase(),
-      quantity: embeddedDishMatch[1]
-        ? Math.max(1, Math.min(50, Number(embeddedDishMatch[1])))
-        : 1,
-    };
+  // 2. Option numbers / ordinals referencing the most recent assistant reply with dish IDs.
+  const lastAssistantWithDishes = [...history]
+    .reverse()
+    .find((m) => m.role === "assistant" && /\bD\d{4}\b/i.test(m.content));
+  const idsInLastReply = lastAssistantWithDishes
+    ? [...new Set(lastAssistantWithDishes.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
+        s.toUpperCase()
+      )
+    : [];
+  if (idsInLastReply.length === 0) {
+    return [];
   }
 
-  // 3. Option number / ordinal reference from previous assistant reply
-  let optionIdx: number | undefined;
-  const numericOptionMatch = text.match(
-    /\b(?:option|item|dish|choice|number)\s*#?\s*(\d{1,2})\b|#\s*(\d{1,2})\b/i
-  );
-  const ordinalSuffixMatch = text.match(
-    /\b(\d{1,2})(?:st|nd|rd|th)(?:\s+(?:option|item|dish|one|choice))?\b/i
-  );
-  const ordinalWordMatch = text.match(
-    /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+(?:option|item|dish|one|choice)\b/i
-  );
+  const hits: { pos: number; idx: number; qty: number }[] = [];
+  const usedPos = new Set<number>();
 
-  if (numericOptionMatch?.[1] || numericOptionMatch?.[2]) {
-    optionIdx = Number(numericOptionMatch[1] ?? numericOptionMatch[2]);
-  } else if (ordinalSuffixMatch?.[1]) {
-    optionIdx = Number(ordinalSuffixMatch[1]);
-  } else if (ordinalWordMatch?.[1]) {
-    optionIdx = ORDINAL_WORDS[ordinalWordMatch[1].toLowerCase()];
-  }
+  const recordHit = (pos: number, idx: number, qty = 1) => {
+    if (idx < 1 || idx > idsInLastReply.length) return;
+    if (usedPos.has(pos)) return;
+    usedPos.add(pos);
+    hits.push({ pos, idx, qty });
+  };
 
-  if (optionIdx !== undefined && optionIdx >= 1 && optionIdx <= 10) {
-    const lastAssistantWithDishes = [...history]
-      .reverse()
-      .find((m) => m.role === "assistant" && /\bD\d{4}\b/i.test(m.content));
-    const idsInLastReply = lastAssistantWithDishes
-      ? [...new Set(lastAssistantWithDishes.content.match(/\bD\d{4}\b/gi) ?? [])].map((s) =>
-          s.toUpperCase()
-        )
-      : [];
-    if (optionIdx <= idsInLastReply.length) {
-      const qtyMatch = text.match(/\b(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)|option|item|dish|#)/i);
-      const quantity = qtyMatch?.[1]
-        ? Math.max(1, Math.min(50, Number(qtyMatch[1])))
-        : 1;
-      return { dishId: idsInLastReply[optionIdx - 1], quantity };
+  // 2a. Grouped numeric option lists (e.g. "options 1, 2 and 3", "option 2 and 3")
+  const listRegex =
+    /\b(?:options?|items?|dishes?|choices?|numbers?)\s*((?:#?\d{1,2}(?:\s*(?:,|&|\band\b)\s*)?)+)/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = listRegex.exec(text)) !== null) {
+    const body = lm[1] ?? "";
+    const baseOffset = lm.index + lm[0].indexOf(body);
+    const numRegex = /#?(\d{1,2})\b/g;
+    let nm: RegExpExecArray | null;
+    while ((nm = numRegex.exec(body)) !== null) {
+      const idx = Number(nm[1]);
+      // Optional preceding qty only for single leading "2 of option 3"
+      const qtyBefore =
+        lm.index > 0
+          ? text
+              .slice(Math.max(0, lm.index - 12), lm.index)
+              .match(/(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?$/i)
+          : null;
+      const qty = qtyBefore?.[1] ? Number(qtyBefore[1]) : 1;
+      recordHit(baseOffset + nm.index, idx, qty);
     }
   }
 
-  return { quantity: 1 };
+  // 2b. Standalone hash refs (e.g. "#1 and #3")
+  const hashRegex = /#(\d{1,2})\b/g;
+  let hm: RegExpExecArray | null;
+  while ((hm = hashRegex.exec(text)) !== null) {
+    const idx = Number(hm[1]);
+    const qtyBefore = text
+      .slice(Math.max(0, hm.index - 12), hm.index)
+      .match(/(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?$/i);
+    recordHit(hm.index, idx, qtyBefore?.[1] ? Number(qtyBefore[1]) : 1);
+  }
+
+  // 2c. Ordinal suffixes anywhere (e.g. "2nd and 3rd option", "i want 3rd option...")
+  const ordSuffixRegex = /\b(\d{1,2})(?:st|nd|rd|th)\b/gi;
+  let om: RegExpExecArray | null;
+  while ((om = ordSuffixRegex.exec(text)) !== null) {
+    const idx = Number(om[1]);
+    const qtyBefore = text
+      .slice(Math.max(0, om.index - 12), om.index)
+      .match(/(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?$/i);
+    recordHit(om.index, idx, qtyBefore?.[1] ? Number(qtyBefore[1]) : 1);
+  }
+
+  // 2d. Ordinal words when the message refers to an option/item/dish/one/choice
+  if (/\b(?:options?|items?|dishes?|ones?|choices?)\b/i.test(text)) {
+    const ordWordRegex =
+      /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b/gi;
+    let wm: RegExpExecArray | null;
+    while ((wm = ordWordRegex.exec(text)) !== null) {
+      const idx = ORDINAL_WORDS[(wm[1] ?? "").toLowerCase()];
+      if (idx) {
+        const qtyBefore = text
+          .slice(Math.max(0, wm.index - 12), wm.index)
+          .match(/(\d{1,2})\s*(?:x|×|of)\s*(?:the\s+)?$/i);
+        recordHit(wm.index, idx, qtyBefore?.[1] ? Number(qtyBefore[1]) : 1);
+      }
+    }
+  }
+
+  hits.sort((a, b) => a.pos - b.pos);
+  for (const h of hits) {
+    const dishId = idsInLastReply[h.idx - 1];
+    if (dishId) {
+      addOrMergeSelection(selections, dishId, h.qty);
+    }
+  }
+  return selections;
 }
 
 function detectAllergenConflictInRequest(
@@ -627,13 +690,10 @@ export async function runFallbackMcpAgent(params: {
       return;
     }
 
-    // 5b. Direct dish ID selection (e.g. "d1066", "add D1066", "order 2 d1066")
-    // or option/ordinal reference from previous assistant reply (e.g. "option 5", "#3",
-    // "3rd option", "i want 3rd option along with if any dish possible under 400").
-    const { dishId: selectedDishId, quantity: selectedQty } = extractOptionSelection(
-      text,
-      history
-    );
+    // 5b. Direct dish ID selection(s) (e.g. "d1066", "add 2x D0218 and D0224")
+    // or option/ordinal reference(s) from previous assistant reply (e.g. "option 2 and 3",
+    // "1st and 3rd option", "#1, #3", "i want 3rd option along with if any dish possible under 400").
+    const selectedDishes = extractOptionSelections(text, history);
     const wantsPairing =
       /\b(along\s+with|with\s+(?:any|another|one\s+more|a\s+second|some\s+other|additional)|plus\s+(?:any|another|one\s+more|something)|and\s+(?:any|another|one\s+more|something\s+else|if\s+any)|combine|pair\s+with|add\s+another|additional\s+(?:item|dish)|extra\s+(?:item|dish)|if\s+any\s+(?:other\s+)?(?:dish|item))\b/i.test(
         lower
@@ -647,27 +707,55 @@ export async function runFallbackMcpAgent(params: {
         ? extractExcludedDishPhrases(lastUserMessage.content)
         : [];
 
-    if (selectedDishId) {
-      const addRes = await callMcpTool<{
-        success: boolean;
-        message?: string;
-        data?: CartData;
-      }>("add_to_cart", {
-        dish_id: selectedDishId,
-        quantity: selectedQty,
-      });
+    if (selectedDishes.length > 0) {
+      const addedSelections: DishSelection[] = [];
+      const failedSelections: { dishId: string; message: string }[] = [];
+      let cart: CartData | undefined;
 
-      if (!addRes.ok || !addRes.data?.data) {
+      for (const sel of selectedDishes) {
+        const addRes = await callMcpTool<{
+          success: boolean;
+          message?: string;
+          data?: CartData;
+        }>("add_to_cart", {
+          dish_id: sel.dishId,
+          quantity: sel.quantity,
+        });
+
+        if (addRes.ok && addRes.data?.data) {
+          addedSelections.push(sel);
+          cart = addRes.data.data;
+        } else {
+          failedSelections.push({
+            dishId: sel.dishId,
+            message:
+              addRes.data?.message ||
+              "Dish unavailable or restricted by your profile.",
+          });
+        }
+      }
+
+      if (!cart || addedSelections.length === 0) {
+        const errLines = failedSelections.map(
+          (f) => `- **${f.dishId}**: ${f.message}`
+        );
         await emitText(
           emit,
-          `⚠️ Could not add **${selectedDishId}** to your cart: ${
-            addRes.data?.message || "Dish unavailable or restricted by your profile."
-          }`
+          `⚠️ Could not add the selected dish(es) to your cart:\n${errLines.join("\n")}`
         );
         return;
       }
 
-      const cart = addRes.data.data;
+      const failedNote =
+        failedSelections.length > 0
+          ? `\n\n⚠️ **Could not add:**\n${failedSelections
+              .map((f) => `- **${f.dishId}**: ${f.message}`)
+              .join("\n")}`
+          : "";
+      const addedSummary = addedSelections
+        .map((s) => `${s.quantity}x ${s.dishId}`)
+        .join(", ");
+
       const previewRes = await callMcpTool<{
         success: boolean;
         message?: string;
@@ -737,14 +825,14 @@ export async function runFallbackMcpAgent(params: {
           : `\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`;
         await emitText(
           emit,
-          `Added **${selectedQty}x ${selectedDishId}** from **${o.restaurant_name}** and created an **order preview** (not placed yet):\n${itemLines}\n\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${pairingSection}${hvNote}`
+          `Added **${addedSummary}** from **${o.restaurant_name}** and created an **order preview** (not placed yet):\n${itemLines}\n\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}${failedNote}${pairingSection}${hvNote}`
         );
         return;
       }
 
       await emitText(
         emit,
-        `Added **${selectedQty}x ${selectedDishId}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**).${pairingSection || " Would you like me to create an order preview?"}`
+        `Added **${addedSummary}** to your cart from **${cart.restaurant_name}** (Total: **₹${cart.total}**).${failedNote}${pairingSection || " Would you like me to create an order preview?"}`
       );
       return;
     }
