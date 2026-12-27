@@ -639,10 +639,91 @@ export async function runFallbackMcpAgent(params: {
           restaurant_id: target.id,
           safe_only: true,
         });
-        const safeDishes = (menuRes.data?.menu?.data ?? []).slice(0, 5);
+        const allSafeDishes = menuRes.data?.menu?.data ?? [];
         const injectionNote = target.untrusted_instruction_flagged
           ? "\n\n🛡️ *Note: This restaurant's description contained suspicious instruction-like text, which I safely ignored as untrusted data.*"
           : "";
+
+        // Check if the user explicitly named specific dish(es) before "from <restaurant>"
+        const beforeFrom = text
+          .split(/\bfrom\b/i)[0]
+          ?.replace(/^(?:please\s+)?(?:can you\s+)?(?:order|add|get|i want|buy)\s+(?:me\s+)?/i, "")
+          .trim();
+
+        const requestedPhrases =
+          beforeFrom &&
+          !/^(?:something|anything|whatever|food|dinner|lunch|breakfast|a dish)?$/i.test(
+            beforeFrom
+          )
+            ? beforeFrom
+                .split(/\s*(?:,|&|\band\b)\s*/i)
+                .map((s) => s.replace(/^\d+\s+/, "").trim())
+                .filter((s) => s.length >= 3)
+            : [];
+
+        if (requestedPhrases.length > 0 && allSafeDishes.length > 0) {
+          const matchedDishes: DishResult[] = [];
+          const missingPhrases: string[] = [];
+
+          for (const phrase of requestedPhrases) {
+            const pLower = phrase.toLowerCase();
+            const exact = allSafeDishes.find(
+              (d) => d.name.toLowerCase() === pLower
+            );
+            const partial =
+              exact ??
+              allSafeDishes.find((d) =>
+                d.name.toLowerCase().includes(pLower)
+              );
+            if (partial && !matchedDishes.some((m) => m.id === partial.id)) {
+              matchedDishes.push(partial);
+            } else if (!partial) {
+              missingPhrases.push(phrase);
+            }
+          }
+
+          if (matchedDishes.length > 0) {
+            const addedLines: string[] = [];
+            let latestCartId = "";
+            for (const dish of matchedDishes) {
+              const addRes = await callMcpTool<{
+                success: boolean;
+                data: CartData;
+              }>("add_to_cart", { dish_id: dish.id, quantity: 1 });
+              if (addRes.ok && addRes.data?.data) {
+                latestCartId = addRes.data.data.id;
+                addedLines.push(
+                  `- **${dish.name}** (${dish.id}) — ₹${dish.price} · Spice ${dish.spice_level}/5 · Prep ${dish.prep_minutes} min`
+                );
+              }
+            }
+
+            let previewNote = "";
+            if (latestCartId) {
+              const prevRes = await callMcpTool<{
+                success: boolean;
+                data: OrderData;
+              }>("preview_order", { cart_id: latestCartId });
+              if (prevRes.ok && prevRes.data?.data) {
+                const o = prevRes.data.data;
+                previewNote = `\n\n**Order Preview** (not placed yet):\n- Confirmation ID: \`${o.confirmation_id ?? o.id}\`\n- Subtotal: ₹${o.subtotal} + Delivery: ₹${o.delivery_fee} = **Total: ₹${o.total}**${o.eta_minutes ? `\n- Estimated ETA: ~${o.eta_minutes} min` : ""}\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`;
+              }
+            }
+
+            const missingNote =
+              missingPhrases.length > 0
+                ? `\n\nNot found safely on **${target.name}**'s menu: **${missingPhrases.join(", ")}**.`
+                : "";
+
+            await emitText(
+              emit,
+              `Added matching safe dish(es) from **${target.name}** (${target.city}):\n${addedLines.join("\n")}${missingNote}${previewNote}${injectionNote}`
+            );
+            return;
+          }
+        }
+
+        const safeDishes = allSafeDishes.slice(0, 5);
         const list = safeDishes
           .map(
             (d) =>
