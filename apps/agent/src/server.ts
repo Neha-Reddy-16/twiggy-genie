@@ -156,6 +156,22 @@ app.get("/api/auth/me", (req, res) =>
 app.patch("/api/auth/me", (req, res) =>
   proxyToCommerceApi(req, res, "/api/auth/me", "PATCH")
 );
+app.get("/restaurants", (req, res) => {
+  const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+  void proxyToCommerceApi(req, res, `/restaurants${qs}`, "GET");
+});
+app.get("/restaurants/:id", (req, res) =>
+  proxyToCommerceApi(
+    req,
+    res,
+    `/restaurants/${encodeURIComponent(String(req.params.id))}`,
+    "GET"
+  )
+);
+app.get("/dishes", (req, res) => {
+  const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+  void proxyToCommerceApi(req, res, `/dishes${qs}`, "GET");
+});
 app.get("/api/chat/history", (req, res) =>
   proxyToCommerceApi(req, res, "/api/chat/history", "GET")
 );
