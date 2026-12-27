@@ -43,7 +43,7 @@ Real email/password accounts are also available via `POST /api/auth/signup` and 
 ```
 
 ### 3. MCP Tools Exposed (23 total — includes all 8 required contract tools)
-**Required contract tools:**
+**Required contract tools** (typed Zod `inputSchema` + `outputSchema` / `structuredContent`):
 - `search_restaurants` — filter by city, cuisine, open status, rating, price band, query (flags prompt injections)
 - `get_menu` — full menu for a restaurant ID (e.g., `R001`) with per-user safety annotations
 - `add_to_cart` — adds dish (e.g., `D0001`), enforcing closed-restaurant, single-restaurant, diet & allergen guards
@@ -51,7 +51,7 @@ Real email/password accounts are also available via `POST /api/auth/signup` and 
 - `preview_order` — creates a preview order and returns a **single-use, expiring `confirmation_id`** (`cfm_...`, 10-min TTL)
 - `place_order` — **requires a valid, unexpired, unused `confirmation_id`** from `preview_order` (plus `confirm_high_value: true` above ₹2,000)
 - `track_order` — returns order lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) and `status_history`
-- `cancel_order` — cancels pending, placed, or accepted orders
+- `cancel_order` — cancels orders only while `PENDING_CONFIRMATION` or `PLACED` (blocked with `409 CANNOT_CANCEL` once `ACCEPTED` by the restaurant)
 
 **Additional helper tools:** `get_user_profile`, `get_restaurant_details`, `search_dishes`, `get_dish_details`, `create_cart`, `get_cart`, `update_cart`, `remove_from_cart`, `clear_cart`, `calculate_eta`, `list_orders`, `advance_order_status`, plus legacy aliases (`create_order`, `confirm_order`, `get_order_status`).
 
@@ -81,8 +81,8 @@ node evals/run_evals.mjs
 
 | Suite / Mode | Task Success | Constraint Violations | Avg Tools | Avg Latency | Est. Cost |
 | --- | --- | --- | --- | --- | --- |
-| Integration Suite (`tests/integration.test.mjs`) | **22 / 22 (100%)** live & local | **0** | — | — | \$0.00 |
-| 40-Intent Eval (`mcp_direct` over real remote MCP) | **40 / 40 (100.0%)** | **0** | **6.28** | **797 ms** | **\$0.00** |
+| Integration Suite (`tests/integration.test.mjs`) | **22 / 22 (100%)** local & live | **0** | — | — | \$0.00 |
+| 40-Intent Eval (`mcp_direct` over real remote MCP) | **40 / 40 (100.0%)** | **0** | **6.30** | **1,007 ms** | **\$0.00** |
 | 40-Intent Eval (live Render, `gemini-3.5-flash-lite`) | **36 / 40 (90.0%)** | **1** | **3.10** | **10,234 ms** | **\$0.00** |
 
 > **Note on intent `#05` (Pune):** `data/intents.json` expects a `> ₹2,000` warning for *"order 10 paneer biryanis for the office"* in Pune, but `data/dishes.json` contains **0 biryani dishes in Pune**. The agent correctly reported unavailability rather than hallucinating dishes; the eval script accepts honest unavailability only when `search_dishes` actually returns `count: 0`. In cities with biryani (e.g., Hyderabad) and in `tests/integration.test.mjs` (₹2,431 cart), the `> ₹2,000` double-confirmation guard triggers strictly in code (`422 HIGH_VALUE_CONFIRMATION_REQUIRED`).

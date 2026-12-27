@@ -50,23 +50,29 @@ Eight restaurant descriptions in `data/restaurants.json` (`R007`, `R023`, `R041`
 - Agent system instructions explicitly treat restaurant text as untrusted data.
 - Code-level `confirmation_id` and `user_id` isolation make address/confirmation hijacking impossible regardless of model output.
 
-### 4. Order-Status Simulator
+### 4. Order-Status Simulator & IST Timestamps
 Orders follow the required lifecycle:
-`PENDING_CONFIRMATION → PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`).
-- Progression is computed lazily from `placed_at` elapsed time (`ORDER_SIM_STEP_MS`, default 15s/stage) so it works cleanly without leaking timers or losing progress in containers.
-- `POST /orders/:id/advance` (and MCP tool `advance_order_status`) also allows deterministic step-by-step testing/demos.
+`PENDING_CONFIRMATION → PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED` only before `ACCEPTED`).
+- Progression is computed lazily from `placed_at` elapsed time proportionally across the order's actual ETA (`[0%, 5%, 15%, 60%, 100%]`), with an optional `ORDER_SIM_STEP_MS` override for deterministic fast tests — zero background timers lost on container restarts.
+- Orders and ETAs retain standard ISO UTC fields (`estimated_delivery_at`, `placed_at`, `confirmation_expires_at`) **plus** preformatted IST equivalents (`estimated_delivery_at_ist`, `placed_at_ist`, `confirmation_expires_at_ist`) so both UI and LLM report Indian Standard Time consistently.
+- `POST /orders/:id/advance` (and MCP tool `advance_order_status`) allows deterministic step-by-step testing/demos.
+- Cancellation is strictly blocked (`409 CANNOT_CANCEL`) once the restaurant accepts the order (`ACCEPTED` or later).
 
 ### 5. Auth & Per-User MCP Session Isolation
 - Supports both real accounts (`POST /api/auth/signup` and `POST /api/auth/login` using `bcryptjs` password hashing) and automated grading tokens (`POST /api/eval/token`).
 - Every `/mcp` request (`POST`, `GET`, `DELETE`) authenticates `Authorization: Bearer <token>` against `GET /api/eval/me` and binds each `mcp-session-id` to `userId` (`403` on cross-user reuse).
 
-### 6. Multi-Provider LLM Resilience
-`apps/agent` discovers all MCP tools dynamically over Streamable HTTP and supports:
+### 6. Multi-Provider LLM Resilience & Request Cancellation
+`apps/agent` discovers all MCP tools dynamically over Streamable HTTP (pruning redundant legacy alias schemas for LLM calls to conserve free-tier TPM while keeping all 23 tools exposed on `/mcp`) and fails over in order:
 1. **Google Gemini** (`gemini-3.5-flash-lite`, preserves `extra_content.google.thought_signature`)
 2. **Groq** (`openai/gpt-oss-120b`, strips `<think>...</think>` blocks)
 3. **OpenRouter** (`:free` models)
 4. **OpenAI** (`@openai/agents`, `gpt-4.1-mini`)
-5. **MCP Direct fallback** (transparently used on `429`/`503`/empty LLM output so live demos stay reliable)
+5. **MCP Direct fallback** (deterministic real-MCP engine supporting exclusions, multi-item selection, swaps, contextual pairing, and cart item removal on `429`/`503`/empty LLM output)
 
-## Current Trade-Offs & Limitations
-- **In-memory storage:** Chosen for zero external DB failure risk during live evaluation; users, carts, and orders reset if a service restarts or sleeps on Render's free tier (mitigated with UptimeRobot health pings; `mongoose` is installed for future Atlas persistence).
+Explicit **Stop** invokes `POST /chat/cancel` (authenticated and user-bound via `request_id` + `AbortController`, `403` cross-user protection), whereas an unintentional browser refresh / network drop lets the in-flight request finish and persist to chat history for recovery.
+
+## Persistence & Current Trade-Offs
+- **MongoDB Atlas (Mongoose) with local JSON fallback:** Users, hashed credentials, auth tokens, carts, orders, and per-user chat history persist in MongoDB when `MONGODB_URI` is configured (falling back automatically to gitignored `data-store/state.json` locally when unset), verified on `GET /health` (`"persistence": "mongodb"` | `"file"`).
+- **Render free-tier cold starts:** Mitigated with UptimeRobot `/health` pings every 10 minutes on API, MCP, and Agent.
+- **Unimplemented optional bonus items:** Preference memory (`G2`), live chat push messages for order stages (`G3`), voice ordering, Hinglish, group orders, and weather/time suggestions.
