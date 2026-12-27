@@ -1,5 +1,5 @@
 import { createAuthenticatedMcpClient } from "./mcp-client.js";
-import type { AgentUserContext } from "./agent.js";
+import { isCheckoutApproval, type AgentUserContext } from "./agent.js";
 
 export interface StreamEvent {
   type:
@@ -83,6 +83,7 @@ interface CartData {
 
 interface OrderData {
   id: string;
+  cart_id: string;
   confirmation_id?: string;
   confirmation_expires_at?: string;
   restaurant_name: string;
@@ -93,6 +94,7 @@ interface OrderData {
   eta_minutes: number | null;
   status: string;
   requires_high_value_confirmation: boolean;
+  high_value_first_confirmed?: boolean;
   allergens_present: string[];
   status_history?: { status: string; timestamp: string; note: string }[];
 }
@@ -1242,24 +1244,18 @@ export async function runFallbackMcpAgent(params: {
     }
 
     // 6. Explicit confirm / place order intent (ONLY when a pending order exists!)
-    if (
-      /^(yes|confirm|place it|place order|go ahead|yes,? confirm|yes,? place)/i.test(lower) ||
-      /\b(confirm|place)\s+(?:the\s+|my\s+)?order\b/i.test(lower)
-    ) {
+    if (isCheckoutApproval(text)) {
+      const cartRes = await callMcpTool<{ success: boolean; data: CartData }>("view_cart", {});
+      const cart = cartRes.data?.data;
       const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
         "list_orders",
         {}
       );
       const pending = (ordersRes.data?.data ?? []).find(
-        (o) => o.status === "PENDING_CONFIRMATION"
+        (o) => o.status === "PENDING_CONFIRMATION" && o.cart_id === cart?.id
       );
 
       if (!pending) {
-        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
-          "view_cart",
-          {}
-        );
-        const cart = cartRes.data?.data;
         if (cart && cart.items.length > 0) {
           const previewRes = await callMcpTool<{ success: boolean; data: OrderData }>(
             "preview_order",
@@ -1284,27 +1280,11 @@ export async function runFallbackMcpAgent(params: {
         return;
       }
 
-      const explicitHighValue =
-        /\bhigh[\s-]?value\b|\byes.*\b(?:over|above|2000|₹2000)\b|\bdouble confirm\b/i.test(lower) ||
-        history.some(
-          (m) =>
-            m.role === "assistant" &&
-            /exceeds\s+₹2000|high-value order/i.test(m.content)
-        );
-
-      if (pending.total > HIGH_VALUE_THRESHOLD && !explicitHighValue) {
-        await emitText(
-          emit,
-          `⚠️ Your pending order from **${pending.restaurant_name}** totals **₹${pending.total}**, which is above **₹${HIGH_VALUE_THRESHOLD}**. Please confirm a second time by replying **"confirm high value order"** so I can place it safely.`
-        );
-        return;
-      }
-
       const confirmRes = await callMcpTool<{ success: boolean; data: OrderData; message?: string }>(
         "place_order",
         {
           confirmation_id: pending.confirmation_id || pending.id,
-          ...(pending.total > HIGH_VALUE_THRESHOLD
+          ...(pending.requires_high_value_confirmation && pending.high_value_first_confirmed
             ? { confirm_high_value: true }
             : {}),
         }
@@ -1686,7 +1666,7 @@ export async function runFallbackMcpAgent(params: {
       searchArgs.query = dishQuery;
     }
     if (maxMinutes !== undefined) {
-      searchArgs.max_prep_minutes = maxMinutes;
+      searchArgs.max_eta_minutes = maxMinutes;
     }
 
     let dishRes = await callMcpTool<{
@@ -1742,6 +1722,9 @@ export async function runFallbackMcpAgent(params: {
       }
       if (wantsSpicy) {
         relaxedArgs.min_spice = 3;
+      }
+      if (maxMinutes !== undefined) {
+        relaxedArgs.max_eta_minutes = maxMinutes;
       }
       dishRes = await callMcpTool<{
         success: boolean;
@@ -1810,7 +1793,7 @@ export async function runFallbackMcpAgent(params: {
         }
       );
       const eta = etaRes.data?.data;
-      if (maxMinutes !== undefined && eta && eta.total_eta_minutes > maxMinutes) {
+      if (maxMinutes !== undefined && (!eta || eta.total_eta_minutes > maxMinutes)) {
         continue;
       }
       verifiedOptions.push({ dish, eta });

@@ -1,11 +1,14 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
+import { getCityCoordinates } from "../config/constants.js";
+import type { AuthenticatedRequest } from "../middleware/auth.middleware.js";
 import {
   enrichDish,
   getAllDishes,
   getDishById,
   searchDishes,
 } from "../services/dish.service.js";
+import { calculateETAForRestaurant } from "../services/eta.service.js";
 
 const dishFilterSchema = z.object({
   veg_type: z.enum(["veg", "egg", "nonveg"]).optional(),
@@ -15,6 +18,7 @@ const dishFilterSchema = z.object({
   min_spice: z.coerce.number().int().min(0).max(5).optional(),
   max_spice: z.coerce.number().int().min(0).max(5).optional(),
   max_prep_minutes: z.coerce.number().int().positive().optional(),
+  max_eta_minutes: z.coerce.number().positive().optional(),
   jain_friendly: z
     .enum(["true", "false"])
     .transform((value) => value === "true")
@@ -34,7 +38,7 @@ const dishFilterSchema = z.object({
   limit: z.coerce.number().int().min(1).max(3000).optional(),
 });
 
-export function getDishes(req: Request, res: Response): void {
+export function getDishes(req: AuthenticatedRequest, res: Response): void {
   const parsedFilters = dishFilterSchema.safeParse(req.query);
 
   if (!parsedFilters.success) {
@@ -47,7 +51,7 @@ export function getDishes(req: Request, res: Response): void {
     return;
   }
 
-  const { exclude_allergens, query, q, ...rest } = parsedFilters.data;
+  const { exclude_allergens, query, q, max_eta_minutes, limit, ...rest } = parsedFilters.data;
   const parsedAllergens = exclude_allergens
     ? exclude_allergens
         .split(",")
@@ -65,9 +69,20 @@ export function getDishes(req: Request, res: Response): void {
   };
 
   const hasFilters = Object.values(filters).some((v) => v !== undefined);
-  const dishes = hasFilters
+  let dishes = hasFilters
     ? searchDishes(filters)
     : getAllDishes().map((dish) => enrichDish(dish));
+
+  if (max_eta_minutes !== undefined) {
+    dishes = dishes.filter((dish) => {
+      const location = req.user?.city.toLowerCase() === dish.restaurant_city.toLowerCase()
+        ? req.user?.coordinates : getCityCoordinates(dish.restaurant_city);
+      if (!location) return false;
+      const eta = calculateETAForRestaurant(dish.restaurant_id, dish.prep_minutes, location);
+      return eta !== undefined && eta.total_eta_minutes <= max_eta_minutes;
+    });
+  }
+  if (limit !== undefined) dishes = dishes.slice(0, limit);
 
   res.status(200).json({
     success: true,

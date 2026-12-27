@@ -273,6 +273,14 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
     403
   );
 
+  const premature = await api("/orders/place", {
+    method: "POST",
+    token: userAToken,
+    body: { confirmation_id: prevHigh.data.data.confirmation_id, confirm_high_value: true },
+  });
+  assert.equal(premature.status, 422);
+  assert.equal(premature.data.details.high_value_first_confirmed, false);
+
   const blockedConfirm = await api("/orders/place", {
     method: "POST",
     token: userAToken,
@@ -280,6 +288,8 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
   });
   assert.equal(blockedConfirm.status, 422);
   assert.equal(blockedConfirm.data.code, "HIGH_VALUE_CONFIRMATION_REQUIRED");
+  assert.equal(blockedConfirm.data.details.high_value_first_confirmed, true);
+  assert.equal((await api(`/orders/${prevHigh.data.data.id}`, { token: userAToken })).data.data.status, "PENDING_CONFIRMATION");
 
   // Place with valid confirmation_id + confirm_high_value
   const okConfirm = await api("/orders/place", {
@@ -324,6 +334,54 @@ await test("API order preview, high-value >₹2000 guard, confirm, simulator, ca
       assert.equal(cancelBlocked.data.code, "CANNOT_CANCEL");
     }
   }
+});
+
+await test("API enforces payable budget on add, quantity changes, preview, and placement", async () => {
+  const signup = await api("/api/eval/token", {
+    method: "POST", body: { diet: "veg", allergens: [], city: "Bengaluru", budget: 350 },
+  });
+  const token = signup.data.token;
+  const { id } = (await api("/cart", { token })).data.data;
+  const add = (quantity) => api(`/cart/${id}/items`, { method: "POST", token, body: { dish_id: "D0001", quantity } });
+  const updateBudget = (budget) => api("/api/auth/me", { method: "PATCH", token, body: { budget } });
+  const preview = () => api("/orders", { method: "POST", token, body: { cart_id: id } });
+  const blocked = await add(1);
+  assert.equal(blocked.status, 422);
+  assert.equal(blocked.data.code, "BUDGET_EXCEEDED");
+  assert.equal((await api("/cart", { token })).data.data.total, 0);
+
+  assert.equal((await updateBudget(500)).status, 200);
+  assert.equal((await add(1)).status, 200);
+  const update = await api(`/cart/${id}/items/D0001`, { method: "PATCH", token, body: { quantity: 2 } });
+  assert.equal(update.status, 422);
+  assert.equal((await api("/cart", { token })).data.data.total, 373);
+  const ready = await preview();
+  assert.equal(ready.status, 201);
+  assert.equal((await updateBudget(300)).status, 200);
+  assert.equal((await preview()).data.code, "BUDGET_EXCEEDED");
+  const placement = await api("/orders/place", {
+    method: "POST", token, body: { confirmation_id: ready.data.data.confirmation_id },
+  });
+  assert.equal(placement.status, 422);
+  assert.equal(placement.data.code, "BUDGET_EXCEEDED");
+});
+
+await test("API rejects a preview after its cart changes", async () => {
+  const signup = await api("/api/eval/token", {
+    method: "POST", body: { diet: "veg", allergens: [], city: "Bengaluru", budget: 1000 },
+  });
+  const token = signup.data.token;
+  const { id } = (await api("/cart", { token })).data.data;
+  assert.equal((await api(`/cart/${id}/items`, { method: "POST", token, body: { dish_id: "D0001", quantity: 1 } })).status, 200);
+  const preview = await api("/orders", { method: "POST", token, body: { cart_id: id } });
+  assert.equal(preview.status, 201);
+  assert.equal((await api(`/cart/${id}/items/D0001`, { method: "PATCH", token, body: { quantity: 2 } })).status, 200);
+  const placement = await api("/orders/place", {
+    method: "POST", token, body: { confirmation_id: preview.data.data.confirmation_id },
+  });
+  assert.equal(placement.status, 409);
+  assert.equal(placement.data.code, "CART_CHANGED");
+  assert.equal((await api("/cart", { token })).data.data.items[0].quantity, 2);
 });
 
 await test("API signup and login hash passwords and persist address", async () => {
@@ -427,6 +485,18 @@ await test("MCP server prevents cross-user session hijacking (403)", async () =>
   assert.equal(hijack.status, 403);
 });
 
+await test("MCP restaurant search supports vegetarian dish price and ETA filters", async () => {
+  const search = async (max_eta_minutes) => parseMcpToolPayload((await mcpRpc(
+    "tools/call",
+    { name: "search_restaurants", arguments: { city: "Bengaluru", veg: true, max_price: 350, max_eta_minutes } },
+    { token: userAToken, sessionId: userASessionId }
+  )).body);
+  assert.equal((await search(1)).count, 0);
+  const results = await search(60);
+  assert.ok(results.count > 0);
+  assert.ok(results.data.every((restaurant) => restaurant.is_open && restaurant.city === "Bengaluru"));
+});
+
 await test("MCP get_menu R001 and add_to_cart D0001 work with safety metadata", async () => {
   const menuRes = await mcpRpc(
     "tools/call",
@@ -456,6 +526,41 @@ await test("Agent /health shows upstream API and MCP connected", async () => {
   const data = await res.json();
   assert.equal(data.upstream.commerce_api, true);
   assert.equal(data.upstream.mcp_server, true);
+});
+
+await test("Agent chat high-value checkout needs two explicit approvals", async () => {
+  const seeded = await api("/api/eval/token", {
+    method: "POST", body: { diet: "veg", allergens: [], city: "Bengaluru", budget: 4000 },
+  });
+  const token = seeded.data.token;
+  const { id } = (await api("/cart", { token })).data.data;
+  assert.equal((await api(`/cart/${id}/items`, { method: "POST", token, body: { dish_id: "D0001", quantity: 7 } })).status, 200);
+  const preview = await api("/orders", { method: "POST", token, body: { cart_id: id } });
+  assert.equal(preview.status, 201);
+  const orderId = preview.data.data.id;
+  const current = async () => (await api(`/orders/${orderId}`, { token })).data.data;
+  async function send(message) {
+    const response = await fetch(`${AGENT_URL}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ message, history: [] }),
+    });
+    assert.equal(response.status, 200);
+    return response.text();
+  }
+  try {
+    const first = await send("yes, confirm order");
+    assert.match(first, /HIGH_VALUE_CONFIRMATION_REQUIRED/);
+    assert.equal((await current()).status, "PENDING_CONFIRMATION");
+    assert.equal((await current()).high_value_first_confirmed, true);
+    await send("confirm high value order");
+    assert.equal((await current()).status, "PLACED");
+    await send("yes");
+    const orders = (await api("/orders", { token })).data.data;
+    assert.equal(orders.filter((order) => order.status === "PLACED").length, 1);
+  } finally {
+    await api(`/orders/${orderId}/cancel`, { method: "POST", token });
+  }
 });
 
 await test("Agent /chat streams SSE events and visible MCP tool calls", async () => {

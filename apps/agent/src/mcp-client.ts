@@ -9,12 +9,14 @@ export const COMMERCE_API_URL = (
 ).replace(/\/+$/, "");
 
 export function createAuthenticatedMcpClient(
-  token: string
+  token: string,
+  blockedToolNames?: string[]
 ): MCPServerStreamableHttp {
   return new MCPServerStreamableHttp({
     name: "Twiggy Genie Commerce MCP",
     url: MCP_SERVER_URL,
     cacheToolsList: false,
+    ...(blockedToolNames ? { toolFilter: { blockedToolNames } } : {}),
     requestInit: {
       headers: {
         Authorization: `Bearer ${token}`,

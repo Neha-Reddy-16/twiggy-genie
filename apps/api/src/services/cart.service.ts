@@ -44,6 +44,17 @@ export type CartOperationResult =
       details?: unknown;
     };
 
+export function checkCartBudget(user: UserProfile, total: number) {
+  if (user.budget === undefined || total <= user.budget) return null;
+  return {
+    ok: false as const,
+    status: 422,
+    code: "BUDGET_EXCEEDED",
+    message: `The payable total of ₹${total} including delivery exceeds your ₹${user.budget} budget.`,
+    details: { total, budget: user.budget },
+  };
+}
+
 const carts = new Map<string, Cart>();
 const activeCartByUser = new Map<string, string>();
 
@@ -247,6 +258,9 @@ export function addItemToCart(
   }
 
   const existingItem = cart.items.find((item) => item.dish_id === dish.id);
+  const unitPrice = existingItem?.unit_price ?? dish.price;
+  const budget = checkCartBudget(user, Number((cart.subtotal + unitPrice * quantity + DELIVERY_FEE).toFixed(2)));
+  if (budget) return budget;
 
   if (existingItem) {
     existingItem.quantity += quantity;
@@ -277,11 +291,11 @@ export function addItemToCart(
 
 export function updateCartItem(
   cartId: string,
-  userId: string,
+  user: UserProfile,
   dishId: string,
   quantity: number
 ): CartOperationResult {
-  const cartCheck = getCartForUser(cartId, userId);
+  const cartCheck = getCartForUser(cartId, user.id);
   if (!cartCheck.ok) {
     return cartCheck;
   }
@@ -300,6 +314,11 @@ export function updateCartItem(
     };
   }
 
+  if (quantity > item.quantity) {
+    const total = Number((cart.total + (quantity - item.quantity) * item.unit_price).toFixed(2));
+    const budget = checkCartBudget(user, total);
+    if (budget) return budget;
+  }
   item.quantity = quantity;
   item.line_total = Number((item.unit_price * quantity).toFixed(2));
   recalculateCart(cart);

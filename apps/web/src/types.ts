@@ -83,6 +83,7 @@ export interface Order {
   delivery_fee: number;
   total: number;
   requires_high_value_confirmation: boolean;
+  high_value_first_confirmed?: boolean;
   allergens_present: string[];
   diet_verified: boolean;
   delivery_address: string | null;

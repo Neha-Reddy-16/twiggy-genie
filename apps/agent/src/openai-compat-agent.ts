@@ -1,4 +1,4 @@
-import { buildSystemInstructions, type AgentUserContext } from "./agent.js";
+import { buildSystemInstructions, CHECKOUT_TOOLS, type AgentUserContext } from "./agent.js";
 import type { ChatHistoryMessage, StreamEvent } from "./fallback-agent.js";
 import type { ResolvedLlmConfig } from "./llm-provider.js";
 import { createAuthenticatedMcpClient } from "./mcp-client.js";
@@ -163,7 +163,7 @@ function makeAbortError(): Error {
 const LLM_SKIP_ALIAS_TOOLS = new Set([
   "get_cart",
   "create_order",
-  "confirm_order",
+  ...CHECKOUT_TOOLS,
   "get_order_status",
   "create_cart",
 ]);
@@ -446,6 +446,9 @@ export async function runOpenAiCompatMcpAgent(params: {
         });
 
         try {
+          if (CHECKOUT_TOOLS.includes(tc.name)) {
+            throw new Error("Order placement requires a separate explicit checkout approval.");
+          }
           const toolResult = await mcp.callTool(tc.name, parsedArgs);
           const outputText = extractToolText(toolResult);
           const parsedOut = tryParseJson(outputText);

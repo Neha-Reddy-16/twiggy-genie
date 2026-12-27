@@ -33,7 +33,9 @@ async function apiJson<T>(
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data?.message || `Request failed (${res.status})`);
+    throw Object.assign(new Error(data?.message || `Request failed (${res.status})`), {
+      code: data?.code,
+    });
   }
   return data as T;
 }

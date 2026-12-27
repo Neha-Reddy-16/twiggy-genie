@@ -4,7 +4,7 @@ import {
   persistOrder,
   type PersistedOrderDoc,
 } from "../config/persistence.js";
-import { clearCart, DELIVERY_FEE, getCartForUser } from "./cart.service.js";
+import { checkCartBudget, clearCart, DELIVERY_FEE, getCartForUser } from "./cart.service.js";
 import { checkDishSafety, getDishById } from "./dish.service.js";
 import { calculateETA, formatIst, type Coordinates } from "./eta.service.js";
 import { getRestaurantById } from "./restaurant.service.js";
@@ -89,6 +89,7 @@ export interface Order {
   delivery_fee: number;
   total: number;
   requires_high_value_confirmation: boolean;
+  high_value_first_confirmed?: boolean;
   allergens_present: string[];
   diet_verified: boolean;
   delivery_address: string | null;
@@ -333,6 +334,8 @@ export function createOrderPreview(
   ];
 
   const total = Number((cart.subtotal + DELIVERY_FEE).toFixed(2));
+  const budget = checkCartBudget(user, total);
+  if (budget) return budget;
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + CONFIRMATION_TTL_MS).toISOString();
@@ -362,6 +365,7 @@ export function createOrderPreview(
     delivery_fee: DELIVERY_FEE,
     total,
     requires_high_value_confirmation: total > HIGH_VALUE_ORDER_THRESHOLD,
+    high_value_first_confirmed: false,
     allergens_present: allergensPresent,
     diet_verified: true,
     delivery_address:
@@ -429,22 +433,52 @@ function finalizePlacement(
     };
   }
 
+  const current = getCartForUser(order.cart_id, user.id);
+  if (!current.ok) return current;
+  if (
+    current.cart.total !== order.total ||
+    current.cart.items.length !== order.items.length ||
+    order.items.some((item) => !current.cart.items.some((line) =>
+      line.dish_id === item.dish_id &&
+      line.quantity === item.quantity &&
+      line.unit_price === item.unit_price
+    ))
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      code: "CART_CHANGED",
+      message: "Your cart changed after the preview. Review a fresh preview before placing the order.",
+    };
+  }
+
   const validation = validateOrderItemsAndRestaurant(order.items, user);
   if (!validation.ok) {
     return validation;
   }
 
-  if (order.total > HIGH_VALUE_ORDER_THRESHOLD && !options?.confirm_high_value) {
+  const budget = checkCartBudget(user, order.total);
+  if (budget) return budget;
+
+  if (order.total > HIGH_VALUE_ORDER_THRESHOLD && (!order.high_value_first_confirmed || !options?.confirm_high_value)) {
+    if (!order.high_value_first_confirmed && !options?.confirm_high_value) {
+      order.high_value_first_confirmed = true;
+      order.updated_at = new Date().toISOString();
+      saveOrderDoc(order);
+    }
     return {
       ok: false,
       status: 422,
       code: "HIGH_VALUE_CONFIRMATION_REQUIRED",
-      message: `This order total is ₹${order.total}, which exceeds ₹${HIGH_VALUE_ORDER_THRESHOLD}. Please ask the user to explicitly confirm this high-value order again (set confirm_high_value: true).`,
+      message: order.high_value_first_confirmed
+        ? `First approval recorded for ₹${order.total}. Ask the user to confirm the high-value order separately, then set confirm_high_value: true.`
+        : `This ₹${order.total} order requires a first approval with confirm_high_value omitted or false before a separate second approval.`,
       details: {
         order_id: order.id,
         confirmation_id: order.confirmation_id,
         total: order.total,
         threshold: HIGH_VALUE_ORDER_THRESHOLD,
+        high_value_first_confirmed: order.high_value_first_confirmed ?? false,
       },
     };
   }

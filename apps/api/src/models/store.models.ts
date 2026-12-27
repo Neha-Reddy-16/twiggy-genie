@@ -83,6 +83,7 @@ const orderSchema = new Schema(
     delivery_fee: { type: Number, required: true },
     total: { type: Number, required: true },
     requires_high_value_confirmation: { type: Boolean, default: false },
+    high_value_first_confirmed: { type: Boolean, default: false },
     allergens_present: { type: [String], default: [] },
     diet_verified: { type: Boolean, default: true },
     delivery_address: { type: String, default: null },

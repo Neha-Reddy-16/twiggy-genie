@@ -166,7 +166,7 @@ export function updateItemController(
 
   const result = updateCartItem(
     cartId,
-    req.user.id,
+    req.user,
     dishId,
     parsed.data.quantity
   );

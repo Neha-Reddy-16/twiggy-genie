@@ -1,5 +1,6 @@
 
 import { Router } from "express";
+import { optionalAuth } from "../middleware/auth.middleware.js";
 import {
   getRestaurants,
   getRestaurant,
@@ -7,7 +8,7 @@ import {
 
 const router = Router();
 
-router.get("/", getRestaurants);
+router.get("/", optionalAuth, getRestaurants);
 router.get("/:id", getRestaurant);
 
 export default router;

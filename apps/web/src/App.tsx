@@ -576,7 +576,7 @@ export function App() {
 
   const handleConfirmOrder = async (order: Order, hvAck: boolean) => {
     if (!token) return;
-    if (order.requires_high_value_confirmation && !hvAck) {
+    if (order.requires_high_value_confirmation && order.high_value_first_confirmed && !hvAck) {
       setPanelError(
         "Please check the high-value order confirmation box (total exceeds ₹2000)."
       );
@@ -585,13 +585,21 @@ export function App() {
     setPanelError("");
     setActionLoading(true);
     try {
-      await confirmUserOrder(token, order.confirmation_id, hvAck);
+      await confirmUserOrder(token, order.confirmation_id, Boolean(order.high_value_first_confirmed && hvAck));
       setPreviewOrder(null);
       setHighValueAck(false);
       setRightTab("orders");
       await Promise.all([refreshCart(token), refreshOrders(token)]);
     } catch (err) {
-      setPanelError(err instanceof Error ? err.message : "Order confirmation failed");
+      if (
+        err instanceof Error && "code" in err && err.code === "HIGH_VALUE_CONFIRMATION_REQUIRED" &&
+        order.requires_high_value_confirmation && !order.high_value_first_confirmed
+      ) {
+        setPreviewOrder({ ...order, high_value_first_confirmed: true });
+        setHighValueAck(false);
+      } else {
+        setPanelError(err instanceof Error ? err.message : "Order confirmation failed");
+      }
     } finally {
       setActionLoading(false);
     }
@@ -1178,7 +1186,7 @@ export function App() {
                             IST
                           </span>
                         </p>
-                        {activePreview.requires_high_value_confirmation && (
+                        {activePreview.requires_high_value_confirmation && activePreview.high_value_first_confirmed && (
                           <label className="high-value-check">
                             <input
                               type="checkbox"
@@ -1201,10 +1209,13 @@ export function App() {
                             disabled={
                               actionLoading ||
                               (activePreview.requires_high_value_confirmation &&
+                                activePreview.high_value_first_confirmed &&
                                 !highValueAck)
                             }
                           >
-                            Confirm & Place Order
+                            {activePreview.requires_high_value_confirmation && !activePreview.high_value_first_confirmed
+                              ? "First approval"
+                              : "Confirm & Place Order"}
                           </button>
                           <button
                             type="button"

@@ -1,5 +1,6 @@
 
 import { Router } from "express";
+import { optionalAuth } from "../middleware/auth.middleware.js";
 import {
   getDishes,
   getDish,
@@ -7,7 +8,7 @@ import {
 
 const router = Router();
 
-router.get("/", getDishes);
+router.get("/", optionalAuth, getDishes);
 router.get("/:id", getDish);
 
 export default router;

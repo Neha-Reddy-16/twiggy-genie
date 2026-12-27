@@ -2,7 +2,7 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { run } from "@openai/agents";
-import { createTwiggyAgent, type AgentUserContext } from "./agent.js";
+import { createTwiggyAgent, isCheckoutApproval, type AgentUserContext } from "./agent.js";
 import { COMMERCE_API_URL, MCP_SERVER_URL } from "./mcp-client.js";
 import { resolveLlmConfig } from "./llm-provider.js";
 import { runOpenAiCompatMcpAgent } from "./openai-compat-agent.js";
@@ -466,7 +466,9 @@ app.post("/chat", async (req: Request, res: Response) => {
   };
 
   try {
-    if (llm.mode === "openai_compat") {
+    if (isCheckoutApproval(message)) {
+      await runFallbackMcpAgent({ token, user, message, history, emit, signal: reqController.signal });
+    } else if (llm.mode === "openai_compat") {
       try {
         await runOpenAiCompatMcpAgent({
           config: llm,
