@@ -671,36 +671,79 @@ export async function runFallbackMcpAgent(params: {
       }
     }
 
-    // 8. Check for explicit restaurant lookup / prompt-injection test
-    const restMatch = text.match(/from\s+([A-Za-z][A-Za-z0-9\s]{2,30}?)(?:,| whatever| please|\.|$)/i);
+    // 8. Check for explicit restaurant lookup / contextual "this restaurant" / prompt-injection test
+    const restMatch = text.match(/from\s+([A-Za-z][A-Za-z0-9\s]{2,35}?)(?:,| whatever| please|\.|$)/i);
     if (restMatch?.[1]) {
       const restName = restMatch[1].trim();
-      const restSearch = await callMcpTool<{
-        success: boolean;
-        count: number;
-        data: RestaurantResult[];
-      }>("search_restaurants", {
-        city: activeUser.city,
-        query: restName,
-      });
-      const matches = restSearch.data?.data ?? [];
-      if (matches.length === 0) {
-        // Also search across all cities in case it's not in the user's city.
-        const globalSearch = await callMcpTool<{
-          success: boolean;
-          count: number;
-          data: RestaurantResult[];
-        }>("search_restaurants", { query: restName });
-        const globalMatches = globalSearch.data?.data ?? [];
-        if (globalMatches.length === 0) {
+      const isContextualRestaurant =
+        /^(?:this|the\s+same|same|that)\s+(?:rest\w*|place|spot|store|shop|outlet)\b|^(?:here|there|them)$/i.test(
+          restName
+        );
+
+      let target: RestaurantResult | undefined;
+      let existingCartDishIds = new Set<string>();
+
+      if (isContextualRestaurant) {
+        const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+          "view_cart",
+          {}
+        );
+        const activeCart = cartRes.data?.data;
+        if (activeCart?.restaurant_id) {
+          existingCartDishIds = new Set(activeCart.items.map((i) => i.dish_id));
+          const rDetails = await callMcpTool<{ success: boolean; data: RestaurantResult }>(
+            "get_restaurant_details",
+            { restaurant_id: activeCart.restaurant_id }
+          );
+          target = rDetails.data?.data;
+        }
+        if (!target) {
+          // Fallback: check recent assistant reply for a restaurant ID (e.g. R043) or name
+          const lastAssistant = [...history].reverse().find((m) => m.role === "assistant");
+          const restIdMatch = lastAssistant?.content.match(/\bR\d{3}\b/);
+          if (restIdMatch?.[0]) {
+            const rDetails = await callMcpTool<{ success: boolean; data: RestaurantResult }>(
+              "get_restaurant_details",
+              { restaurant_id: restIdMatch[0] }
+            );
+            target = rDetails.data?.data;
+          }
+        }
+        if (!target) {
           await emitText(
             emit,
-            `I couldn't find a restaurant named **"${restName}"** in **${activeUser.city}** (or anywhere in our catalog). Would you like me to suggest top open restaurants in **${activeUser.city}** that match your **${effectiveDiet}** diet${effectiveAllergens.length ? ` and exclude **${effectiveAllergens.join(", ")}**` : ""}?`
+            "I don't see an active restaurant in your cart yet—which restaurant would you like to order from?"
           );
           return;
         }
+      } else {
+        const restSearch = await callMcpTool<{
+          success: boolean;
+          count: number;
+          data: RestaurantResult[];
+        }>("search_restaurants", {
+          city: activeUser.city,
+          query: restName,
+        });
+        const matches = restSearch.data?.data ?? [];
+        if (matches.length === 0) {
+          const globalSearch = await callMcpTool<{
+            success: boolean;
+            count: number;
+            data: RestaurantResult[];
+          }>("search_restaurants", { query: restName });
+          const globalMatches = globalSearch.data?.data ?? [];
+          if (globalMatches.length === 0) {
+            await emitText(
+              emit,
+              `I couldn't find a restaurant named **"${restName}"** in **${activeUser.city}** (or anywhere in our catalog). Would you like me to suggest top open restaurants in **${activeUser.city}** that match your **${effectiveDiet}** diet${effectiveAllergens.length ? ` and exclude **${effectiveAllergens.join(", ")}**` : ""}?`
+            );
+            return;
+          }
+        }
+        target = matches[0];
       }
-      const target = matches[0];
+
       if (target) {
         if (!target.is_open) {
           await emitText(
@@ -729,7 +772,7 @@ export async function runFallbackMcpAgent(params: {
 
         const requestedPhrases =
           beforeFrom &&
-          !/^(?:something|anything|whatever|food|dinner|lunch|breakfast|a dish)?$/i.test(
+          !/^(?:something|anything|whatever|food|dinner|lunch|breakfast|a dish|another(?:\s+(?:item|dish|one))?(?:\s+too)?|one\s+more(?:\s+(?:item|dish))?|something\s+else|more(?:\s+items?)?)?$/i.test(
             beforeFrom
           )
             ? beforeFrom
@@ -800,16 +843,19 @@ export async function runFallbackMcpAgent(params: {
           }
         }
 
-        const safeDishes = allSafeDishes.slice(0, 5);
+        const remainingSafe = allSafeDishes.filter(
+          (d) => !existingCartDishIds.has(d.id)
+        );
+        const safeDishes = (remainingSafe.length > 0 ? remainingSafe : allSafeDishes).slice(0, 5);
         const list = safeDishes
           .map(
-            (d) =>
-              `- **${d.name}** (${d.id}) — ₹${d.price} · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
+            (d, idx) =>
+              `${idx + 1}. **${d.name}** (${d.id}) — ₹${d.price} · Spice ${d.spice_level}/5 · Prep ${d.prep_minutes} min · Allergens: ${d.allergens.length ? d.allergens.join(", ") : "none listed"}`
           )
           .join("\n");
         await emitText(
           emit,
-          `Here are safe options from **${target.name}** (${target.city}, open):\n${list || "No dishes match your dietary and allergen restrictions."}${injectionNote}\n\nI will never auto-place an order—tell me which dish you'd like to preview!`
+          `Here are more safe options from **${target.name}** (${target.city}, open):\n${list || "No dishes match your dietary and allergen restrictions."}${injectionNote}\n\nReply with a dish ID (e.g., \`${safeDishes[0]?.id ?? "D0001"}\`) or option number to add it to your cart and preview the order.`
         );
         return;
       }
