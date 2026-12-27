@@ -158,12 +158,22 @@ function makeAbortError(): Error {
   return err;
 }
 
+// Skip duplicate legacy alias tools when sending schemas to the LLM to save free-tier TPM.
+// All 23 tools remain exposed on /mcp for external MCP clients and evaluators.
+const LLM_SKIP_ALIAS_TOOLS = new Set([
+  "get_cart",
+  "create_order",
+  "confirm_order",
+  "get_order_status",
+  "create_cart",
+]);
+
 async function fetchWithRateLimitRetry(
   url: string,
   init: RequestInit,
   provider: string
 ): Promise<Response> {
-  const maxRetries = 2;
+  const maxRetries = 1;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (init.signal?.aborted) {
       throw makeAbortError();
@@ -173,12 +183,15 @@ async function fetchWithRateLimitRetry(
     if (!retryable || attempt === maxRetries) {
       return response;
     }
+    const errPreview = await response.clone().text().catch(() => "");
     const retryAfter = Number(response.headers.get("retry-after"));
     const delayMs =
       Number.isFinite(retryAfter) && retryAfter > 0
-        ? Math.min(retryAfter * 1000, 6000)
-        : 2000 * (attempt + 1);
-    console.warn(`${provider} ${response.status} transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries})`);
+        ? Math.min(retryAfter * 1000, 2500)
+        : 1500;
+    console.warn(
+      `${provider} ${response.status} transient error; retrying in ${delayMs}ms (attempt ${attempt + 1}/${maxRetries}) — ${errPreview.replace(/\s+/g, " ").slice(0, 160)}`
+    );
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(resolve, delayMs);
       init.signal?.addEventListener(
@@ -213,14 +226,16 @@ export async function runOpenAiCompatMcpAgent(params: {
 
   try {
     const mcpTools = await mcp.listTools();
-    const tools: OpenAiToolDef[] = mcpTools.map((t) => ({
-      type: "function",
-      function: {
-        name: t.name,
-        description: t.description || t.name,
-        parameters: sanitizeParameters(t.inputSchema),
-      },
-    }));
+    const tools: OpenAiToolDef[] = mcpTools
+      .filter((t) => !LLM_SKIP_ALIAS_TOOLS.has(t.name))
+      .map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description || t.name,
+          parameters: sanitizeParameters(t.inputSchema),
+        },
+      }));
 
     const messages: ChatMsg[] = [
       { role: "system", content: buildSystemInstructions(user) },

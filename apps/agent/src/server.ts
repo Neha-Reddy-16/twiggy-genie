@@ -527,7 +527,52 @@ app.post("/chat", async (req: Request, res: Response) => {
             }
           }
 
-          // 2) Final safety net: real MCP Direct mode so live users/evaluators never hit a dead screen.
+          // 2) Try OpenRouter as backup #2 if configured and still unrecovered.
+          const backupOpenRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+          if (
+            !recovered &&
+            !emittedAnyText &&
+            !reqController.signal.aborted &&
+            llm.provider !== "openrouter" &&
+            backupOpenRouterKey &&
+            backupOpenRouterKey.length >= 16
+          ) {
+            try {
+              const orModel = process.env.OPENROUTER_MODEL?.trim() || "openrouter/free";
+              emit({
+                type: "meta",
+                data: {
+                  mode: "openai_compat",
+                  provider: "openrouter",
+                  model: orModel,
+                  fallback_reason: "primary/backup LLM quota/availability limit",
+                },
+              });
+              await runOpenAiCompatMcpAgent({
+                config: {
+                  provider: "openrouter",
+                  mode: "openai_compat",
+                  apiKey: backupOpenRouterKey,
+                  baseUrl: (process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, ""),
+                  model: orModel,
+                },
+                token,
+                user,
+                message,
+                history,
+                emit,
+                signal: reqController.signal,
+              });
+              recovered = true;
+            } catch (orErr) {
+              if (reqController.signal.aborted || (orErr instanceof Error && orErr.name === "AbortError")) {
+                throw orErr;
+              }
+              console.warn("Backup OpenRouter LLM also failed:", orErr);
+            }
+          }
+
+          // 3) Final safety net: real MCP Direct mode so live users/evaluators never hit a dead screen.
           if (!recovered && !emittedAnyText && !reqController.signal.aborted) {
             emit({
               type: "meta",

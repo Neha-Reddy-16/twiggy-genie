@@ -762,6 +762,178 @@ export async function runFallbackMcpAgent(params: {
       }
     }
 
+    // 4c. Swap / replace an item in the cart (e.g. "swap the paneer for something less spicy",
+    // "replace D0218 with something cheaper") while staying on the same restaurant & safety rules.
+    if (
+      /\b(swap|replace|switch|change)\b/i.test(lower) &&
+      /\b(for|with|to)\b/i.test(lower)
+    ) {
+      const cartRes = await callMcpTool<{ success: boolean; data: CartData }>(
+        "view_cart",
+        {}
+      );
+      const activeCart = cartRes.data?.data;
+      if (!activeCart || !activeCart.restaurant_id || activeCart.items.length === 0) {
+        await emitText(
+          emit,
+          "Your cart is empty right now — add a dish first, then I can swap it for something milder, spicier, or cheaper."
+        );
+        return;
+      }
+
+      const [beforeSwapRaw = "", afterSwapRaw = ""] = text.split(
+        /\b(?:for|with|to)\b/i
+      );
+      const beforeIdMatch = beforeSwapRaw.match(/(?:^|[\s,&+(\[:;])(d\d{4})\b/i);
+      const afterIdMatch = afterSwapRaw.match(/(?:^|[\s,&+(\[:;])(d\d{4})\b/i);
+
+      let targetItem = beforeIdMatch?.[1]
+        ? activeCart.items.find(
+            (i) => i.dish_id.toUpperCase() === beforeIdMatch[1]!.toUpperCase()
+          )
+        : undefined;
+
+      if (!targetItem) {
+        const beforeTokens = extractPromptKeywords(
+          beforeSwapRaw.replace(/\b(swap|replace|switch|change|my|out|it|that|this)\b/gi, " ")
+        );
+        if (beforeTokens.length > 0) {
+          targetItem = activeCart.items.find((i) =>
+            beforeTokens.some((tok) => i.name.toLowerCase().includes(tok))
+          );
+        }
+      }
+      if (!targetItem && activeCart.items.length === 1) {
+        targetItem = activeCart.items[0];
+      }
+
+      if (!targetItem) {
+        const itemList = activeCart.items
+          .map((i) => `- **${i.name}** (${i.dish_id})`)
+          .join("\n");
+        await emitText(
+          emit,
+          `Which item in your cart would you like to swap?\n${itemList}`
+        );
+        return;
+      }
+
+      const menuRes = await callMcpTool<{
+        menu: { data: DishResult[] };
+        restaurant: RestaurantResult;
+      }>("get_menu", {
+        restaurant_id: activeCart.restaurant_id,
+        safe_only: true,
+      });
+      const existingIds = new Set(activeCart.items.map((i) => i.dish_id));
+      const allSafe = menuRes.data?.menu?.data ?? [];
+      const targetFull = allSafe.find((d) => d.id === targetItem!.dish_id);
+      const targetSpice = targetFull?.spice_level ?? 3;
+      const targetPrice = targetItem.unit_price;
+      const targetPrep = targetFull?.prep_minutes ?? 30;
+
+      const wantMilder = /\b(less\s+spicy|milder|mild|not\s+spicy|low\s+spice|sweeter)\b/i.test(
+        afterSwapRaw
+      );
+      const wantSpicier = /\b(spicier|more\s+spicy|hotter|extra\s+spicy)\b/i.test(
+        afterSwapRaw
+      );
+      const wantCheaper = /\b(cheaper|less\s+expensive|lower\s+price|budget)\b/i.test(
+        afterSwapRaw
+      );
+      const wantFaster = /\b(faster|quicker|quick|less\s+time)\b/i.test(
+        afterSwapRaw
+      );
+
+      let candidates = allSafe.filter(
+        (d) => !existingIds.has(d.id) && d.safety?.safe_for_user !== false
+      );
+
+      if (afterIdMatch?.[1]) {
+        const explicitNew = candidates.find(
+          (d) => d.id.toUpperCase() === afterIdMatch[1]!.toUpperCase()
+        );
+        candidates = explicitNew ? [explicitNew] : [];
+      } else {
+        if (wantMilder) {
+          candidates = candidates.filter((d) => d.spice_level < targetSpice);
+          candidates.sort((a, b) => a.spice_level - b.spice_level || b.rating - a.rating);
+        } else if (wantSpicier) {
+          candidates = candidates.filter((d) => d.spice_level > targetSpice);
+          candidates.sort((a, b) => b.spice_level - a.spice_level || b.rating - a.rating);
+        } else if (wantCheaper) {
+          candidates = candidates.filter((d) => d.price < targetPrice);
+          candidates.sort((a, b) => a.price - b.price || b.rating - a.rating);
+        } else if (wantFaster) {
+          candidates = candidates.filter((d) => d.prep_minutes < targetPrep);
+          candidates.sort((a, b) => a.prep_minutes - b.prep_minutes || b.rating - a.rating);
+        } else {
+          const afterTokens = extractPromptKeywords(afterSwapRaw);
+          if (afterTokens.length > 0) {
+            const matched = candidates
+              .map((d) => ({ d, score: countKeywordMatches(d, afterTokens) }))
+              .filter((x) => x.score > 0)
+              .sort((a, b) => b.score - a.score || b.d.rating - a.d.rating);
+            if (matched.length > 0) {
+              candidates = matched.map((x) => x.d);
+            }
+          } else {
+            candidates.sort((a, b) => b.rating - a.rating);
+          }
+        }
+      }
+
+      const replacement = candidates[0];
+      if (!replacement) {
+        await emitText(
+          emit,
+          `I couldn't find a safe replacement on **${activeCart.restaurant_name}**'s menu matching that constraint, so I left **${targetItem.name}** (${targetItem.dish_id}) in your cart.`
+        );
+        return;
+      }
+
+      const remRes = await callMcpTool<{ success: boolean; data?: CartData }>(
+        "remove_from_cart",
+        { dish_id: targetItem.dish_id }
+      );
+      if (!remRes.ok) {
+        await emitText(emit, `Could not remove **${targetItem.name}** from your cart.`);
+        return;
+      }
+      const addRes = await callMcpTool<{ success: boolean; data?: CartData; message?: string }>(
+        "add_to_cart",
+        { dish_id: replacement.id, quantity: targetItem.quantity }
+      );
+      if (!addRes.ok || !addRes.data?.data) {
+        // Restore original dish if replacement fails unexpectedly.
+        await callMcpTool("add_to_cart", {
+          dish_id: targetItem.dish_id,
+          quantity: targetItem.quantity,
+        });
+        await emitText(
+          emit,
+          `⚠️ Could not swap to **${replacement.name}**: ${addRes.data?.message || "restricted or unavailable"}. Kept **${targetItem.name}** in your cart.`
+        );
+        return;
+      }
+
+      const updatedCart = addRes.data.data;
+      const previewRes = await callMcpTool<{ success: boolean; data?: OrderData }>(
+        "preview_order",
+        { cart_id: updatedCart.id }
+      );
+      const previewNote =
+        previewRes.ok && previewRes.data?.data
+          ? `\n\n**Updated Order Preview** (not placed yet):\n- Confirmation ID: \`${previewRes.data.data.confirmation_id ?? previewRes.data.data.id}\`\n- Subtotal: ₹${previewRes.data.data.subtotal} + Delivery: ₹${previewRes.data.data.delivery_fee} = **Total: ₹${previewRes.data.data.total}**\n\nReply **"yes, confirm order"** to place it, or **"cancel order"** to cancel.`
+          : `\n\nUpdated cart total: **₹${updatedCart.total}**.`;
+
+      await emitText(
+        emit,
+        `Swapped **${targetItem.quantity}x ${targetItem.name}** (Spice ${targetSpice}/5, ₹${targetPrice}) → **${targetItem.quantity}x ${replacement.name}** (${replacement.id}, Spice ${replacement.spice_level}/5, ₹${replacement.price}) at **${activeCart.restaurant_name}**.${previewNote}`
+      );
+      return;
+    }
+
     // 5. Explicit cancel order intent
     if (/\bcancel\b.*\border\b/i.test(lower)) {
       const ordersRes = await callMcpTool<{ success: boolean; data: OrderData[] }>(
